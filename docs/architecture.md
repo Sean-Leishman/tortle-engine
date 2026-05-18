@@ -1,6 +1,6 @@
 # Architecture
 
-The engine is in a very early state — only board representation and a stdin move loop exist. This document describes what is there, and flags the standard chess-engine pieces that are not yet implemented.
+The engine is a working UCI chess engine with bitboard move generation, negamax + alpha-beta search, and a tapered eval. Every search/eval refinement lives behind a `setoption` toggle (see the `SearchConfig` section below) so any feature can be A/B-tested independently. This document describes the runtime shape, the move representation, the search/eval stack, and the UCI surface.
 
 ## High-level shape
 
@@ -18,6 +18,8 @@ main.rs
 ```
 
 `main` constructs a `Torte`, which owns a `Board`, then calls `Torte::run`. `run` parses the start-position FEN, prints the board, then loops reading UCI-style move strings from stdin and applying them.
+
+The `chess` crate is also a library: `src/lib.rs` re-exports the `torte` module (`pub mod torte`) so external consumers — the `ziggy-knight` desktop frontend — can link it and drive `torte::board` / `torte::movegen` / `torte::search` directly, without going through the UCI text protocol. `src/main.rs` is a thin binary over the same library.
 
 ## Board representation
 
@@ -41,6 +43,8 @@ This is set in `Piece::to_index` / `from_index` in `board/pieces.rs` and used ev
 `Board::parse` (in `board/board.rs`) handles the full FEN: the piece-placement field is walked rank-by-rank into `bbs` and `player_bbs`, then `side_to_move`, `castling`, `en_passant`, `halfmove_clock`, and `fullmove_number` are filled from `parts[1..6]`. Missing or unparseable trailing fields fall back to defaults (white to move, no castling rights, no ep square, halfmove 0, fullmove 1).
 
 `parse` consumes the FEN ranks top-to-bottom (rank 8 first) but maps each FEN rank `fen_rank` to board rank `7 - fen_rank` before setting bits. So a1 sits at bit 0, h1 at bit 7, a8 at bit 56, h8 at bit 63 — the conventional "a1 = bit 0" layout, consistent with `SQ::make(rank, file) = rank * 8 + file` where `rank = uci_char - '1'`.
+
+`Board::to_fen` is the exact inverse of `parse`: it walks ranks 8→1 emitting piece-placement run-lengths, then the side-to-move, castling, en-passant, halfmove and fullmove fields. `Board::parse(b.to_fen())` round-trips any legal position — the `ziggy-knight` frontend uses it to read the engine's position back out as a FEN string.
 
 ## Move application
 
@@ -116,8 +120,20 @@ Currently:
 - `pawn_structure: bool` (default `true`) — adds doubled (−15 cp per extra pawn on a file), isolated (−15 cp), and passed-pawn terms to `eval`. The passed-pawn bonus is rank-scaled and phase-scaled (~2× in a pure pawn endgame). Toggle via `setoption name PawnStructure value <true|false>`.
 - `bishop_pair: bool` (default `true`) — flat +30 cp for holding both bishops. Toggle via `setoption name BishopPair value <true|false>`.
 - `king_safety: bool` (default `true`) — pawn-shield bonus for a king still on its home rank, phase-scaled so it fades to 0 in the endgame. Toggle via `setoption name KingSafety value <true|false>`.
+- `history_heuristic: bool` (default `true`) — a `[side][from][to]` integer table. On a beta cutoff by a quiet move, `history[side][from][to] += depth²` (capped at `HISTORY_MAX = 1 << 20`). `order_moves` uses the resulting score to rank quiet moves between killers and untried quiets, so a from→to pair that has historically caused cutoffs gets searched earlier at every ply, not just where killers fire. Toggle via `setoption name HistoryHeuristic value <true|false>`.
+  - The ordering rewrite uses disjoint integer bands (TT hint → captures → killers → history-ranked quiets → untried quiets) wide enough that no two categories can ever interleave, regardless of how large a history score has grown.
+  - Empirical speedup on kiwipete depth-7: 10437ms → 3648ms (~2.9×). Identical best move (`e2a6`) and score.
 
-Not implemented yet (each will get its own toggle): killers/history, null-move pruning, late-move reductions, incremental Zobrist hashing, TT size as a UCI `Hash` spin option, endgame king PST + tapered eval.
+- `killer_moves: bool` (default `true`) — `KillerTable = [[Option<Move>; 2]; MAX_PLY]`. On a beta cutoff by a quiet move, the move is pushed into the current ply's slot 0 (slot 0 → slot 1); `order_moves` ranks killers right after captures. Persists across ID iterations. Toggle via `setoption name KillerMoves value <true|false>`.
+- `mid_search_abort: bool` (default `true`) — every `NODE_CHECK_INTERVAL = 2048` nodes, consult the `AbortSignal` (deadline + atomic `stop` flag) and bail out of `negamax`/`qsearch` if either fires. ID also discards any iteration that aborted mid-flight and returns the deepest fully-completed result. Toggle via `setoption name MidSearchAbort value <true|false>`.
+- `null_move_pruning: bool` (default `true`) — at depth ≥ 3 and not in check, flip side-to-move (XOR-updating the incremental Zobrist), null out the ep square, and search at `depth - 1 - 2`. If the score is ≥ β, prune. Zugzwang guard: skip when the side-to-move has only king + pawns. Toggle via `setoption name NullMovePruning value <true|false>`.
+- `aspiration_windows: bool` (default `true`) — from depth 5, kick off each ID iteration with a `[prev_score - 100, prev_score + 100]` window. On fail-high or fail-low, re-search at full width. Skipped on the first iteration and when the previous score is mate-bounded. Toggle via `setoption name AspirationWindows value <true|false>`.
+- `late_move_reductions: bool` (default `true`) — at depth ≥ 3 and move index ≥ 3 (the first three slots — TT hint, top captures, killers — stay full-depth), search quiet non-promotion moves at `depth - 1 - 1`. If the reduced search returns `> α`, re-search at full depth. Toggle via `setoption name LateMoveReductions value <true|false>`.
+- `futility_pruning: bool` (default `true`) — at frontier depths 1-2, prune quiet non-promotion moves when `static_eval + 150*depth < α`. Guarded against in-check positions and near-mate scores. Toggle via `setoption name FutilityPruning value <true|false>`.
+- `late_move_pruning: bool` (default `true`) — at shallow depths (≤ `LMP_MAX_DEPTH = 3`), once `lmp_threshold(depth) = 3 + depth²` moves have already been searched at a node, skip every remaining quiet non-promotion move entirely. Unlike LMR (which still searches the tail at reduced depth), LMP drops them outright, relying on move ordering to have surfaced the strong moves first. Skipped when in check or when α is mate-bounded; the first (best-ordered) move is always searched. Toggle via `setoption name LateMovePruning value <true|false>`.
+- `razoring: bool` (default **false**) — at depths 1-3, if `static_eval + razor_margin(depth) < α` (margins 500/800/1300 cp), drop directly into qsearch and return its score. **Default off** after kiwipete d7 measurements showed it was wash-to-loss against the existing TT/NMP/futility/LMR/aspiration stack; kept for re-tuning experiments. Toggle via `setoption name Razoring value <true|false>`.
+
+The TT also exposes a `Hash` spin option (not a `bool` on `SearchConfig`): `setoption name Hash value <MB>` clamps to `[1, 1024]` and resizes the table immediately, preserving the power-of-two slot-count contract by rounding down.
 
 ## Evaluation
 
@@ -148,7 +164,7 @@ The engine speaks UCI over stdin/stdout via `torte/uci.rs`. `Torte::run` initial
   - `movetime ms` searches up to `MAX_DEPTH_TIMED = 64` with a deadline `ms` from now.
   - `wtime/btime/winc/binc` allocate a budget per the side to move: `time/30 + inc/2` ms — a crude time-management heuristic.
   - With no arguments (or `infinite`), falls back to `DEFAULT_DEPTH = 6`. Deadlines are checked between iterations; mid-iteration abort isn't supported.
-- `setoption name <name> value <value>` — sets a search-feature toggle (currently `MoveOrdering`). Unknown names emit `info string unknown option: <name>`. Accepted boolean values: `true`/`false`/`on`/`off`/`yes`/`no`/`1`/`0`.
+- `setoption name <name> value <value>` — sets a search/eval toggle. Boolean toggles: `MoveOrdering`, `Quiescence`, `IterativeDeepening`, `TranspositionTable`, `PieceSquareTables`, `PawnStructure`, `BishopPair`, `KingSafety`, `KillerMoves`, `HistoryHeuristic`, `MidSearchAbort`, `NullMovePruning`, `AspirationWindows`, `LateMoveReductions`, `FutilityPruning`, `LateMovePruning`, `Razoring`. Spin: `Hash` (1..1024 MB). Unknown names emit `info string unknown option: <name>`. Accepted boolean values: `true`/`false`/`on`/`off`/`yes`/`no`/`1`/`0`.
 - `stop`, `ponderhit`, `debug`, `register` — accepted and silently ignored.
 - `quit` / `exit` — clean exit. EOF on stdin also exits.
 
@@ -157,5 +173,6 @@ REPL conveniences (not part of UCI but handy for human use through the same loop
 - `d` or `board` — pretty-prints the current board via the `Debug` impl.
 - A bare UCI move like `e2e4` applies it directly to the current position. Unknown commands or illegal moves emit `info string unknown command or illegal move: ...`.
 - `go N` (plain integer) is treated as `go depth N`.
+- `play [white|black] [ms]` — starts an interactive human-vs-engine game in the same loop. The human plays the named side (default White); the engine thinks `ms` ms/move (default 1000). Moves are typed as UCI; a bare 4-char move onto the last rank auto-promotes to a queen. Input is validated against the legal-move list (so a malformed string can't panic `Move::from_uci`); the loop detects checkmate/stalemate/50-move, and `quit`/`resign` returns to the prompt.
 
 Score formatting follows UCI: scores within `MATE_SCORE - 1000` of `MATE_SCORE` are reported as `mate <signed-moves>` (rounded up, sign indicates whether we mate or are mated); everything else is `cp <centipawns>`.
