@@ -325,6 +325,80 @@ impl Board {
         board.zobrist = zobrist_hash(&board);
         board
     }
+
+    /// Serialise the position to a full six-field FEN string — the inverse of
+    /// `parse`. `parse(b.to_fen())` reproduces `b` for any legal position.
+    pub fn to_fen(&self) -> String {
+        let mut fen = String::new();
+
+        for rank in (0..8).rev() {
+            let mut empty = 0;
+            for file in 0..8 {
+                let mut piece: Option<Piece> = None;
+                for k in 0..12 {
+                    if self.bbs[k].get(rank * 8 + file) {
+                        piece = Some(Piece::from_index(k));
+                        break;
+                    }
+                }
+                match piece {
+                    Some(p) => {
+                        if empty > 0 {
+                            fen.push_str(&empty.to_string());
+                            empty = 0;
+                        }
+                        fen.push(p.to_fen_char());
+                    }
+                    None => empty += 1,
+                }
+            }
+            if empty > 0 {
+                fen.push_str(&empty.to_string());
+            }
+            if rank > 0 {
+                fen.push('/');
+            }
+        }
+
+        fen.push(' ');
+        fen.push(match self.side_to_move {
+            Color::White => 'w',
+            Color::Black => 'b',
+        });
+
+        fen.push(' ');
+        let mut castling = String::new();
+        if self.castling.has(CastlingRights::WHITE_KING) {
+            castling.push('K');
+        }
+        if self.castling.has(CastlingRights::WHITE_QUEEN) {
+            castling.push('Q');
+        }
+        if self.castling.has(CastlingRights::BLACK_KING) {
+            castling.push('k');
+        }
+        if self.castling.has(CastlingRights::BLACK_QUEEN) {
+            castling.push('q');
+        }
+        if castling.is_empty() {
+            castling.push('-');
+        }
+        fen.push_str(&castling);
+
+        fen.push(' ');
+        match self.en_passant {
+            None => fen.push('-'),
+            Some(sq) => {
+                let file = (sq.0 % 8) as u8;
+                let rank = (sq.0 / 8) as u8;
+                fen.push((b'a' + file) as char);
+                fen.push((b'1' + rank) as char);
+            }
+        }
+
+        fen.push_str(&format!(" {} {}", self.halfmove_clock, self.fullmove_number));
+        fen
+    }
 }
 
 impl fmt::Display for Board {
@@ -401,5 +475,32 @@ impl fmt::Debug for Board {
         ));
 
         write!(f, "{}", result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_fen_round_trips_startpos() {
+        let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert_eq!(Board::parse(fen).to_fen(), fen);
+    }
+
+    #[test]
+    fn to_fen_round_trips_kiwipete() {
+        let fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+        assert_eq!(Board::parse(fen).to_fen(), fen);
+    }
+
+    #[test]
+    fn to_fen_records_en_passant_after_double_push() {
+        let mut b = Board::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        b.apply_move(Move::from_uci("e2e4")).unwrap();
+        assert_eq!(
+            b.to_fen(),
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+        );
     }
 }
