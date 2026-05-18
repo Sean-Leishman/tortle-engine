@@ -1,5 +1,6 @@
 use crate::torte::board::board::Board;
 use crate::torte::board::pieces::Color;
+use crate::torte::movegen::generator::{generate_legal_moves, is_attacked, king_square};
 use crate::torte::search::search::{
     find_best_move_with_tt, iterative_deepening_with_tt, SearchConfig, MATE_SCORE,
 };
@@ -60,6 +61,9 @@ pub fn run(board: &mut Board) {
             "d" | "board" => {
                 println!("{:?}", board);
                 emit(&format!("info string config {:?}", config));
+            }
+            "play" => {
+                play_game(&mut handle, board, &config, &mut tt, rest);
             }
             "stop" | "ponderhit" | "debug" | "register" => {}
             "quit" | "exit" => break,
@@ -132,6 +136,10 @@ fn emit_options(config: &SearchConfig) {
     emit(&format!(
         "option name FutilityPruning type check default {}",
         config.futility_pruning
+    ));
+    emit(&format!(
+        "option name LateMovePruning type check default {}",
+        config.late_move_pruning
     ));
     emit(&format!(
         "option name Razoring type check default {}",
@@ -222,6 +230,11 @@ pub fn apply_setoption(args: &str, config: &mut SearchConfig, tt: &mut Transposi
         "FutilityPruning" => {
             if let Some(b) = parse_bool(&value) {
                 config.futility_pruning = b;
+            }
+        }
+        "LateMovePruning" => {
+            if let Some(b) = parse_bool(&value) {
+                config.late_move_pruning = b;
             }
         }
         "Razoring" => {
@@ -330,6 +343,166 @@ fn handle_go(board: &Board, args: GoArgs, config: SearchConfig, tt: &mut Transpo
     match result {
         Some((mv, _)) => emit(&format!("bestmove {}", mv)),
         None => emit("bestmove 0000"),
+    }
+}
+
+/// How an interactive `play` game ended. Returned so tests can assert the
+/// terminal state; the REPL caller ignores it (the loop already prints).
+#[derive(Debug, PartialEq, Eq)]
+enum PlayOutcome {
+    /// Side to move was checkmated — the field is the winning colour.
+    Checkmate(Color),
+    Stalemate,
+    FiftyMove,
+    /// Human typed `quit`/`exit`/`resign`.
+    Abandoned,
+    /// Input stream closed (EOF) mid-game.
+    InputClosed,
+    /// Search returned no move (should not happen with legal moves available).
+    NoMove,
+}
+
+fn side_name(c: Color) -> &'static str {
+    match c {
+        Color::White => "White",
+        Color::Black => "Black",
+    }
+}
+
+/// Human-readable eval for the play loop: pawns with a sign, or `mate N`.
+fn format_play_eval(white_pov: i32) -> String {
+    if white_pov.abs() >= MATE_SCORE - 1000 {
+        format_score(white_pov)
+    } else {
+        format!("{:+.2}", white_pov as f64 / 100.0)
+    }
+}
+
+/// Interactive human-vs-engine game, driven from the REPL: `play [white|black] [ms]`.
+/// The human plays the named side (default White); the engine thinks `ms`
+/// milliseconds per move (default 1000). Moves are typed as UCI strings — a bare
+/// move onto the last rank auto-promotes to a queen. `quit`/`exit`/`resign`
+/// returns to the prompt; checkmate/stalemate/50-move end the game.
+fn play_game<R: BufRead>(
+    handle: &mut R,
+    board: &mut Board,
+    config: &SearchConfig,
+    tt: &mut TranspositionTable,
+    args: &str,
+) -> PlayOutcome {
+    let mut human = Color::White;
+    let mut think_ms: u64 = 1000;
+    for tok in args.split_whitespace() {
+        match tok.to_ascii_lowercase().as_str() {
+            "white" | "w" => human = Color::White,
+            "black" | "b" => human = Color::Black,
+            other => {
+                if let Ok(ms) = other.parse::<u64>() {
+                    think_ms = ms;
+                }
+            }
+        }
+    }
+
+    println!(
+        "new game — you are {}, engine thinks {}ms/move",
+        side_name(human), think_ms,
+    );
+    println!("type moves as UCI (e2e4, e7e8q to promote); 'resign' or 'quit' to stop");
+
+    loop {
+        println!("{:?}", board);
+
+        let stm = board.side_to_move;
+        let in_check = match king_square(board, stm) {
+            Some(k) => is_attacked(board, k, stm.opposite()),
+            None => false,
+        };
+        let legal = generate_legal_moves(board);
+
+        if legal.is_empty() {
+            return if in_check {
+                println!("checkmate — {} wins", side_name(stm.opposite()));
+                PlayOutcome::Checkmate(stm.opposite())
+            } else {
+                println!("stalemate — draw");
+                PlayOutcome::Stalemate
+            };
+        }
+        if board.halfmove_clock >= 100 {
+            println!("draw — 50-move rule");
+            return PlayOutcome::FiftyMove;
+        }
+        if in_check {
+            println!("{} is in check", side_name(stm));
+        }
+
+        if stm == human {
+            print!("your move> ");
+            let _ = io::stdout().flush();
+            let mut input = String::new();
+            match handle.read_line(&mut input) {
+                Ok(0) | Err(_) => {
+                    println!("input closed — ending game");
+                    return PlayOutcome::InputClosed;
+                }
+                Ok(_) => {}
+            }
+            let token = input.trim();
+            match token.to_ascii_lowercase().as_str() {
+                "" | "d" | "board" => continue,
+                "quit" | "exit" | "resign" => {
+                    println!("game abandoned");
+                    return PlayOutcome::Abandoned;
+                }
+                _ => {}
+            }
+            // Match the typed move against the legal list: this validates
+            // legality and sidesteps Move::from_uci, which panics on malformed
+            // input. A bare 4-char move is also tried as a queen promotion.
+            let chosen = legal
+                .iter()
+                .find(|m| m.to_uci() == token)
+                .or_else(|| legal.iter().find(|m| m.to_uci() == format!("{}q", token)))
+                .copied();
+            match chosen {
+                Some(m) => {
+                    let _ = board.apply_move(m);
+                }
+                None => println!("illegal or unrecognised move: '{}' — try again", token),
+            }
+        } else {
+            let start = Instant::now();
+            let deadline = Some(start + Duration::from_millis(think_ms));
+            let mut depth_reached = 0u32;
+            let result = iterative_deepening_with_tt(
+                board,
+                MAX_DEPTH_TIMED,
+                *config,
+                deadline,
+                tt,
+                |d, _, _, _| depth_reached = d,
+            );
+            match result {
+                Some((mv, score)) => {
+                    // The negamax score is from the side-to-move (engine) view;
+                    // report it from White's view, like a normal eval bar.
+                    let white_pov = if stm == Color::White { score } else { -score };
+                    println!(
+                        "engine plays {} (depth {}, eval {}, {}ms)",
+                        mv.to_uci(),
+                        depth_reached,
+                        format_play_eval(white_pov),
+                        start.elapsed().as_millis(),
+                    );
+                    let _ = board.apply_move(mv);
+                }
+                None => {
+                    println!("engine found no move — ending game");
+                    return PlayOutcome::NoMove;
+                }
+            }
+        }
     }
 }
 
@@ -706,6 +879,16 @@ mod tests {
     }
 
     #[test]
+    fn setoption_toggles_late_move_pruning() {
+        let mut config = SearchConfig::default();
+        assert!(config.late_move_pruning);
+        setopt("name LateMovePruning value false", &mut config);
+        assert!(!config.late_move_pruning);
+        setopt("name LateMovePruning value true", &mut config);
+        assert!(config.late_move_pruning);
+    }
+
+    #[test]
     fn setoption_unknown_is_noop() {
         let mut config = SearchConfig::default();
         setopt("name SomethingElse value true", &mut config);
@@ -740,5 +923,72 @@ mod tests {
         assert_eq!(format_score(MATE_SCORE - 3), "mate 2");
         // Negative: being mated.
         assert_eq!(format_score(-(MATE_SCORE - 1)), "mate -1");
+    }
+
+    #[test]
+    fn format_play_eval_pawns_and_mate() {
+        assert_eq!(format_play_eval(0), "+0.00");
+        assert_eq!(format_play_eval(20), "+0.20");
+        assert_eq!(format_play_eval(-135), "-1.35");
+        assert_eq!(format_play_eval(MATE_SCORE - 1), "mate 1");
+    }
+
+    fn play(input: &str, board: &mut Board, args: &str) -> PlayOutcome {
+        crate::torte::movegen::magic::init();
+        let mut tt = TranspositionTable::new(1);
+        let config = SearchConfig::default();
+        let mut cursor = std::io::Cursor::new(input.as_bytes());
+        play_game(&mut cursor, board, &config, &mut tt, args)
+    }
+
+    #[test]
+    fn play_resign_returns_abandoned_and_leaves_board() {
+        let mut board = Board::parse(STARTPOS);
+        let outcome = play("resign\n", &mut board, "white 1");
+        assert_eq!(outcome, PlayOutcome::Abandoned);
+        // Board untouched — still the start position, White to move.
+        assert_eq!(board.side_to_move, Color::White);
+        assert_eq!(board.fullmove_number, 1);
+    }
+
+    #[test]
+    fn play_applies_human_move_then_engine_replies() {
+        use crate::torte::board::pieces::Piece;
+        let mut board = Board::parse(STARTPOS);
+        let outcome = play("e2e4\nresign\n", &mut board, "white 1");
+        assert_eq!(outcome, PlayOutcome::Abandoned);
+        // Human's e2e4 landed and e2 was vacated.
+        assert!(board.bbs[Piece::WhitePawn.to_index()].get(28)); // e4
+        assert!(!board.bbs[Piece::WhitePawn.to_index()].get(12)); // e2
+        // The engine (Black) replied, so it is White to move again.
+        assert_eq!(board.side_to_move, Color::White);
+    }
+
+    #[test]
+    fn play_rejects_malformed_move_without_panic() {
+        use crate::torte::board::pieces::Piece;
+        let mut board = Board::parse(STARTPOS);
+        // "z9z9" is illegal and would panic Move::from_uci — the play loop must
+        // reject it via the legal-move list, then accept the real move.
+        let outcome = play("z9z9\ne2e4\nresign\n", &mut board, "white 1");
+        assert_eq!(outcome, PlayOutcome::Abandoned);
+        assert!(board.bbs[Piece::WhitePawn.to_index()].get(28)); // e4 still reached
+    }
+
+    #[test]
+    fn play_detects_checkmate() {
+        // Fool's mate: 1.f3 e5 2.g4 Qh4# — White to move and checkmated.
+        let mut board =
+            Board::parse("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3");
+        let outcome = play("", &mut board, "white 1");
+        assert_eq!(outcome, PlayOutcome::Checkmate(Color::Black));
+    }
+
+    #[test]
+    fn play_detects_stalemate() {
+        // Black king h8, White queen f7, White king g6 — Black to move, stalemated.
+        let mut board = Board::parse("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
+        let outcome = play("", &mut board, "white 1");
+        assert_eq!(outcome, PlayOutcome::Stalemate);
     }
 }
