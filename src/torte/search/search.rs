@@ -98,6 +98,7 @@ pub struct SearchConfig {
     pub aspiration_windows: bool,
     pub late_move_reductions: bool,
     pub futility_pruning: bool,
+    pub late_move_pruning: bool,
     pub razoring: bool,
 }
 
@@ -119,6 +120,7 @@ impl Default for SearchConfig {
             aspiration_windows: true,
             late_move_reductions: true,
             futility_pruning: true,
+            late_move_pruning: true,
             // Razoring is off by default — see RAZOR_MAX_DEPTH note. Toggle
             // on via `setoption name Razoring value true` for experiments.
             razoring: false,
@@ -181,6 +183,21 @@ const FUTILITY_MAX_DEPTH: u32 = 2;
 /// even with the margin we can't reach alpha, prune the quiet moves.
 fn futility_margin(depth: u32) -> i32 {
     (depth as i32) * 150
+}
+
+/// Apply late move pruning only at shallow depths. Beyond this, the subtree
+/// size justifies actually trying the tail quiet moves rather than dropping
+/// them on the floor.
+const LMP_MAX_DEPTH: u32 = 3;
+
+/// Move-index threshold at which to start dropping quiet moves. After
+/// `lmp_threshold(depth)` legal moves have already been searched at this
+/// node, additional quiet non-promotion moves are skipped entirely. Unlike
+/// LMR (which still searches them at reduced depth), LMP cuts them off
+/// completely — relying on move ordering to have put the strong moves first.
+fn lmp_threshold(depth: u32) -> usize {
+    // 3 + depth² → d1=4, d2=7, d3=12. Active only up to LMP_MAX_DEPTH.
+    3 + (depth as usize) * (depth as usize)
 }
 
 /// Apply razoring only at shallow depths where dropping into qsearch
@@ -596,9 +613,27 @@ fn negamax(
             se + futility_margin(depth) <= alpha
         };
 
+    // Late move pruning: at shallow depths, after a threshold number of moves
+    // have already been searched, drop remaining quiet non-promotion moves
+    // entirely. Skip when in check (every legal move matters) and when alpha
+    // is mate-bounded (we'd risk pruning through a mate). The first move
+    // (best-ordered) is always searched.
+    let lmp_active = config.late_move_pruning
+        && depth <= LMP_MAX_DEPTH
+        && !node_in_check
+        && in_safe_window;
+    let lmp_cutoff = lmp_threshold(depth);
+
     for (move_index, m) in moves.into_iter().enumerate() {
         if futility_prune
             && move_index > 0
+            && !is_capture(board, m)
+            && m.get_promotion().is_none()
+        {
+            continue;
+        }
+        if lmp_active
+            && move_index >= lmp_cutoff
             && !is_capture(board, m)
             && m.get_promotion().is_none()
         {
@@ -1409,6 +1444,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(score, MATE_SCORE - 1);
+    }
+
+    #[test]
+    fn late_move_pruning_finds_mate_in_one() {
+        // The mating move is captures-first / TT-hinted, so it's searched
+        // long before any LMP cutoff and must still produce the mate score.
+        let board = pos("k7/8/1K6/3Q4/8/8/8/8 w - - 0 1");
+        let (_, score) = find_best_move_with(
+            &board,
+            2,
+            SearchConfig { late_move_pruning: true, ..SearchConfig::default() },
+        )
+        .unwrap();
+        assert_eq!(score, MATE_SCORE - 1);
+    }
+
+    #[test]
+    fn late_move_pruning_disabled_in_check() {
+        // The in-check guard is critical: dropping any legal move in a
+        // checked position could mask the only escape. Verify a depth-1
+        // search of a check position still finds a legal evasion (score is
+        // not the mated-in-0 sentinel `-MATE_SCORE + ply`).
+        // Position: black king on a1, white queen on a2 — black to move,
+        // king must capture the queen on a2.
+        let board = pos("8/8/8/8/8/8/Q7/k6K b - - 0 1");
+        let result = find_best_move_with(
+            &board,
+            1,
+            SearchConfig { late_move_pruning: true, ..SearchConfig::default() },
+        );
+        let (mv, score) = result.expect("an evasion exists");
+        assert_eq!(mv.to_uci(), "a1a2");
+        assert!(score > -MATE_SCORE + 100, "score {} suggests we wrongly think we're mated", score);
+    }
+
+    #[test]
+    fn late_move_pruning_finds_same_move_as_no_lmp_on_kiwipete() {
+        // LMP changes the shape of the tree but with well-ordered moves the
+        // best move on kiwipete (a tactical position with strong top
+        // captures) must agree between LMP-on and LMP-off at moderate depth.
+        let board = pos("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        let with_lmp = find_best_move_with(
+            &board,
+            4,
+            SearchConfig { late_move_pruning: true, ..SearchConfig::default() },
+        )
+        .unwrap();
+        let without_lmp = find_best_move_with(
+            &board,
+            4,
+            SearchConfig { late_move_pruning: false, ..SearchConfig::default() },
+        )
+        .unwrap();
+        assert_eq!(with_lmp.0, without_lmp.0);
     }
 
     #[test]
