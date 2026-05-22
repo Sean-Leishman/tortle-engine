@@ -4,6 +4,7 @@ use crate::torte::core::bitboard::Bitboard;
 use crate::torte::core::sq::SQ;
 use crate::torte::movegen::attacks::knight_attacks;
 use crate::torte::movegen::magic::{bishop_attacks, queen_attacks, rook_attacks};
+use std::sync::OnceLock;
 
 pub const PAWN: i32 = 100;
 pub const KNIGHT: i32 = 320;
@@ -221,7 +222,7 @@ const MOBILITY_QUEEN: i32 = 1;
 /// Mobility eval: for each non-pawn, non-king piece, count the squares it
 /// attacks excluding own-piece squares (we can't capture our own pieces).
 /// Returns the white-minus-black mobility score in centipawns.
-fn mobility(board: &Board) -> i32 {
+fn mobility(board: &Board, params: &EvalParams) -> i32 {
     let occ = Bitboard::from_u64(board.player_bbs[0].board | board.player_bbs[1].board);
     let white_pieces = board.player_bbs[0].board;
     let black_pieces = board.player_bbs[1].board;
@@ -233,28 +234,28 @@ fn mobility(board: &Board) -> i32 {
         let mut bb = board.bbs[knight_kind].board;
         while bb != 0 {
             let sq = SQ(bb.trailing_zeros() as u8);
-            total += MOBILITY_KNIGHT
+            total += params.mobility[0]
                 * (knight_attacks(sq).board & !own).count_ones() as i32;
             bb &= bb - 1;
         }
         let mut bb = board.bbs[knight_kind + 1].board;
         while bb != 0 {
             let sq = SQ(bb.trailing_zeros() as u8);
-            total += MOBILITY_BISHOP
+            total += params.mobility[1]
                 * (bishop_attacks(sq, occ).board & !own).count_ones() as i32;
             bb &= bb - 1;
         }
         let mut bb = board.bbs[knight_kind + 2].board;
         while bb != 0 {
             let sq = SQ(bb.trailing_zeros() as u8);
-            total += MOBILITY_ROOK
+            total += params.mobility[2]
                 * (rook_attacks(sq, occ).board & !own).count_ones() as i32;
             bb &= bb - 1;
         }
         let mut bb = board.bbs[knight_kind + 3].board;
         while bb != 0 {
             let sq = SQ(bb.trailing_zeros() as u8);
-            total += MOBILITY_QUEEN
+            total += params.mobility[3]
                 * (queen_attacks(sq, occ).board & !own).count_ones() as i32;
             bb &= bb - 1;
         }
@@ -297,7 +298,7 @@ fn adjacent_files_bb(file: u32) -> u64 {
 /// the same or adjacent file ahead). Returns the white-minus-black score in
 /// centipawns. `phase` is the game phase (PHASE_MAX..0) used to amplify
 /// passers in the endgame.
-fn pawn_structure(board: &Board, phase: i32) -> i32 {
+fn pawn_structure(board: &Board, params: &EvalParams, phase: i32) -> i32 {
     let white_pawns = board.bbs[0].board;
     let black_pawns = board.bbs[6].board;
 
@@ -307,7 +308,7 @@ fn pawn_structure(board: &Board, phase: i32) -> i32 {
         for f in 0..8 {
             let count = (pawns & file_bb(f)).count_ones() as i32;
             if count > 1 {
-                score -= DOUBLED_PAWN_PENALTY * (count - 1);
+                score -= params.doubled_pawn_penalty * (count - 1);
             }
         }
         let mut bb = pawns;
@@ -318,7 +319,7 @@ fn pawn_structure(board: &Board, phase: i32) -> i32 {
             let rank = sq / 8;
             // Isolated: no friendly pawn on an adjacent file.
             if pawns & adjacent_files_bb(file) == 0 {
-                score -= ISOLATED_PAWN_PENALTY;
+                score -= params.isolated_pawn_penalty;
             }
             // Passed: no enemy pawn on the same or adjacent file ahead of us.
             let front = if white {
@@ -331,7 +332,7 @@ fn pawn_structure(board: &Board, phase: i32) -> i32 {
             if (file_bb(file) | adjacent_files_bb(file)) & front & enemy == 0 {
                 let own_rank = if white { rank } else { 7 - rank } as usize;
                 // 1x at full phase, scaling toward 2x as the board empties.
-                score += PASSED_PAWN_BONUS[own_rank] * (2 * PHASE_MAX - phase)
+                score += params.passed_pawn_bonus[own_rank] * (2 * PHASE_MAX - phase)
                     / PHASE_MAX;
             }
         }
@@ -348,13 +349,13 @@ const BISHOP_PAIR_BONUS: i32 = 30;
 
 /// Bishop-pair eval: `+BISHOP_PAIR_BONUS` if white has two or more bishops,
 /// `-BISHOP_PAIR_BONUS` if black does. White-minus-black, in centipawns.
-fn bishop_pair(board: &Board) -> i32 {
+fn bishop_pair(board: &Board, params: &EvalParams) -> i32 {
     let mut score = 0;
     if board.bbs[2].board.count_ones() >= 2 {
-        score += BISHOP_PAIR_BONUS;
+        score += params.bishop_pair_bonus;
     }
     if board.bbs[8].board.count_ones() >= 2 {
-        score -= BISHOP_PAIR_BONUS;
+        score -= params.bishop_pair_bonus;
     }
     score
 }
@@ -369,7 +370,7 @@ const SHIELD_PAWN_ADVANCED: i32 = 6;
 /// still on its back rank (plausibly castled). White-minus-black, in
 /// centipawns, and phase-scaled — the shield matters in the middlegame and
 /// fades to nothing in the endgame, where the king should be active instead.
-fn king_safety(board: &Board, phase: i32) -> i32 {
+fn king_safety(board: &Board, params: &EvalParams, phase: i32) -> i32 {
     let side = |king_bb: u64, pawns: u64, white: bool| -> i32 {
         if king_bb == 0 {
             return 0;
@@ -389,9 +390,9 @@ fn king_safety(board: &Board, phase: i32) -> i32 {
         let mut score = 0;
         for f in lo..=hi {
             if pawns & (1_u64 << (home_pawn_rank * 8 + f)) != 0 {
-                score += SHIELD_PAWN_HOME;
+                score += params.shield_pawn_home;
             } else if pawns & (1_u64 << (advanced_pawn_rank * 8 + f)) != 0 {
-                score += SHIELD_PAWN_ADVANCED;
+                score += params.shield_pawn_advanced;
             }
         }
         score
@@ -401,17 +402,74 @@ fn king_safety(board: &Board, phase: i32) -> i32 {
     raw * phase / PHASE_MAX
 }
 
-fn pst_value(kind: usize, sq: usize, phase: i32) -> i32 {
-    let (mg, eg) = match kind {
-        0 => (PAWN_MG_PST[sq], PAWN_EG_PST[sq]),
-        1 => (KNIGHT_MG_PST[sq], KNIGHT_EG_PST[sq]),
-        2 => (BISHOP_MG_PST[sq], BISHOP_EG_PST[sq]),
-        3 => (ROOK_MG_PST[sq], ROOK_EG_PST[sq]),
-        4 => (QUEEN_MG_PST[sq], QUEEN_EG_PST[sq]),
-        5 => (KING_MG_PST[sq], KING_EG_PST[sq]),
-        _ => return 0,
-    };
+fn pst_value(params: &EvalParams, kind: usize, sq: usize, phase: i32) -> i32 {
+    if kind >= 6 {
+        return 0;
+    }
+    let mg = params.pst_mg[kind][sq];
+    let eg = params.pst_eg[kind][sq];
     (mg * phase + eg * (PHASE_MAX - phase)) / PHASE_MAX
+}
+
+/// All tunable evaluation weights, held as runtime data rather than `const`s
+/// so a texel-tuning pass can fit them to game outcomes. `EvalParams::default()`
+/// reproduces the hand-tuned tables above exactly — `eval_with` under the
+/// default params is byte-identical to the previous const-based `eval`.
+#[derive(Clone, Debug)]
+pub struct EvalParams {
+    /// Material value per piece kind, indexed P/N/B/R/Q/K (king = 0).
+    pub material: [i32; 6],
+    /// Middlegame piece-square tables, `[kind][square]`, white POV, a1 = 0.
+    pub pst_mg: [[i32; 64]; 6],
+    /// Endgame piece-square tables, same indexing as `pst_mg`.
+    pub pst_eg: [[i32; 64]; 6],
+    /// Mobility bonus per attacked square, indexed knight/bishop/rook/queen.
+    pub mobility: [i32; 4],
+    /// Penalty for each pawn beyond the first on a file.
+    pub doubled_pawn_penalty: i32,
+    /// Penalty for a pawn with no friendly pawn on either adjacent file.
+    pub isolated_pawn_penalty: i32,
+    /// Passed-pawn bonus indexed by the pawn's rank from its own perspective.
+    pub passed_pawn_bonus: [i32; 8],
+    /// Flat bonus for holding both bishops.
+    pub bishop_pair_bonus: i32,
+    /// King-safety: shield pawn still on the king's 2nd rank.
+    pub shield_pawn_home: i32,
+    /// King-safety: shield pawn advanced one square from home.
+    pub shield_pawn_advanced: i32,
+}
+
+impl Default for EvalParams {
+    /// The hand-tuned baseline — exactly the `const` tables defined above.
+    fn default() -> Self {
+        Self {
+            material: [PAWN, KNIGHT, BISHOP, ROOK, QUEEN, 0],
+            pst_mg: [
+                PAWN_MG_PST, KNIGHT_MG_PST, BISHOP_MG_PST,
+                ROOK_MG_PST, QUEEN_MG_PST, KING_MG_PST,
+            ],
+            pst_eg: [
+                PAWN_EG_PST, KNIGHT_EG_PST, BISHOP_EG_PST,
+                ROOK_EG_PST, QUEEN_EG_PST, KING_EG_PST,
+            ],
+            mobility: [
+                MOBILITY_KNIGHT, MOBILITY_BISHOP, MOBILITY_ROOK, MOBILITY_QUEEN,
+            ],
+            doubled_pawn_penalty: DOUBLED_PAWN_PENALTY,
+            isolated_pawn_penalty: ISOLATED_PAWN_PENALTY,
+            passed_pawn_bonus: PASSED_PAWN_BONUS,
+            bishop_pair_bonus: BISHOP_PAIR_BONUS,
+            shield_pawn_home: SHIELD_PAWN_HOME,
+            shield_pawn_advanced: SHIELD_PAWN_ADVANCED,
+        }
+    }
+}
+
+/// Shared reference to the default parameters, so `eval` doesn't rebuild the
+/// ~3 KB struct on every call.
+pub fn default_params() -> &'static EvalParams {
+    static PARAMS: OnceLock<EvalParams> = OnceLock::new();
+    PARAMS.get_or_init(EvalParams::default)
 }
 
 /// Which evaluation terms are active. Defined here (not in `search`) so `eval`
@@ -451,11 +509,19 @@ impl EvalConfig {
     }
 }
 
-/// Static evaluation from the side-to-move's perspective. With `EvalConfig::
-/// material_only()` this is a pure material count; each `EvalConfig` flag
-/// layers on its positional term. Decoupled from `SearchConfig` so eval can be
-/// reused without pulling in the search module's types.
+/// Static evaluation from the side-to-move's perspective, using the default
+/// (hand-tuned) parameters. With `EvalConfig::material_only()` this is a pure
+/// material count; each `EvalConfig` flag layers on its positional term.
+/// Decoupled from `SearchConfig` so eval can be reused without pulling in the
+/// search module's types.
 pub fn eval(board: &Board, cfg: EvalConfig) -> i32 {
+    eval_with(board, default_params(), cfg)
+}
+
+/// Static evaluation under explicit `EvalParams` — the form the texel tuner
+/// uses to score positions under trial weights. `eval` is the thin wrapper
+/// that passes `default_params()`.
+pub fn eval_with(board: &Board, params: &EvalParams, cfg: EvalConfig) -> i32 {
     let mut score = 0;
     let needs_phase =
         cfg.piece_square_tables || cfg.pawn_structure || cfg.king_safety;
@@ -464,33 +530,33 @@ pub fn eval(board: &Board, cfg: EvalConfig) -> i32 {
         let mut bb = board.bbs[kind].board;
         while bb != 0 {
             let sq = bb.trailing_zeros() as usize;
-            score += PIECE_VALUES[kind];
+            score += params.material[kind];
             if cfg.piece_square_tables {
-                score += pst_value(kind, sq, phase);
+                score += pst_value(params, kind, sq, phase);
             }
             bb &= bb - 1;
         }
         let mut bb = board.bbs[kind + 6].board;
         while bb != 0 {
             let sq = bb.trailing_zeros() as usize;
-            score -= PIECE_VALUES[kind];
+            score -= params.material[kind];
             if cfg.piece_square_tables {
-                score -= pst_value(kind, sq ^ 56, phase);
+                score -= pst_value(params, kind, sq ^ 56, phase);
             }
             bb &= bb - 1;
         }
     }
     if cfg.piece_square_tables {
-        score += mobility(board);
+        score += mobility(board, params);
     }
     if cfg.pawn_structure {
-        score += pawn_structure(board, phase);
+        score += pawn_structure(board, params, phase);
     }
     if cfg.bishop_pair {
-        score += bishop_pair(board);
+        score += bishop_pair(board, params);
     }
     if cfg.king_safety {
-        score += king_safety(board, phase);
+        score += king_safety(board, params, phase);
     }
     if board.side_to_move == Color::White {
         score
@@ -625,8 +691,8 @@ mod tests {
         // Subtract pawn material from blocked side so material-only equals.
         // Easier: just check mobility() in isolation matches the expectation,
         // and that eval(true) - eval(false) reflects positional difference.
-        let m_open = mobility(&open);
-        let m_blocked = mobility(&blocked);
+        let m_open = mobility(&open, default_params());
+        let m_blocked = mobility(&blocked, default_params());
         assert!(m_open > m_blocked, "open bishop mobility {} should exceed blocked {}", m_open, m_blocked);
     }
 
@@ -635,7 +701,7 @@ mod tests {
         // Symmetric starting position: white and black mobility are mirror
         // images, so the white-minus-black total must be zero.
         let board = Board::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
-        assert_eq!(mobility(&board), 0);
+        assert_eq!(mobility(&board, default_params()), 0);
     }
 
     #[test]
@@ -688,8 +754,8 @@ mod tests {
         // The same passed pawn is worth more at phase 0 (pure endgame) than at
         // PHASE_MAX (full middlegame).
         let board = Board::parse("4k3/8/8/3P4/8/8/8/4K3 w - - 0 1");
-        let eg = pawn_structure(&board, 0);
-        let mg = pawn_structure(&board, PHASE_MAX);
+        let eg = pawn_structure(&board, default_params(), 0);
+        let mg = pawn_structure(&board, default_params(), PHASE_MAX);
         assert!(eg > mg, "passer in EG ({}) should beat MG ({})", eg, mg);
     }
 
@@ -706,12 +772,12 @@ mod tests {
     #[test]
     fn bishop_pair_detects_two_bishops() {
         let white_pair = Board::parse("4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1");
-        assert_eq!(bishop_pair(&white_pair), BISHOP_PAIR_BONUS);
+        assert_eq!(bishop_pair(&white_pair, default_params()), BISHOP_PAIR_BONUS);
         let black_pair = Board::parse("2b1kb2/8/8/8/8/8/8/4K3 w - - 0 1");
-        assert_eq!(bishop_pair(&black_pair), -BISHOP_PAIR_BONUS);
+        assert_eq!(bishop_pair(&black_pair, default_params()), -BISHOP_PAIR_BONUS);
         // One bishop each: no pair on either side.
         let one_each = Board::parse("4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1");
-        assert_eq!(bishop_pair(&one_each), 0);
+        assert_eq!(bishop_pair(&one_each, default_params()), 0);
     }
 
     #[test]
@@ -731,7 +797,8 @@ mod tests {
         let sheltered = Board::parse("4k3/8/8/8/8/8/5PPP/6K1 w - - 0 1");
         let exposed = Board::parse("4k3/8/8/8/8/8/8/6K1 w - - 0 1");
         assert!(
-            king_safety(&sheltered, PHASE_MAX) > king_safety(&exposed, PHASE_MAX)
+            king_safety(&sheltered, default_params(), PHASE_MAX)
+                > king_safety(&exposed, default_params(), PHASE_MAX)
         );
     }
 
@@ -739,8 +806,11 @@ mod tests {
     fn king_safety_fades_in_endgame() {
         // The shield bonus is full at PHASE_MAX and gone at phase 0.
         let board = Board::parse("4k3/8/8/8/8/8/5PPP/6K1 w - - 0 1");
-        assert!(king_safety(&board, PHASE_MAX) > king_safety(&board, 0));
-        assert_eq!(king_safety(&board, 0), 0);
+        assert!(
+            king_safety(&board, default_params(), PHASE_MAX)
+                > king_safety(&board, default_params(), 0)
+        );
+        assert_eq!(king_safety(&board, default_params(), 0), 0);
     }
 
     #[test]
@@ -748,7 +818,7 @@ mod tests {
         // A king that has left its back rank gets no shield bonus even with
         // pawns alongside it.
         let marched = Board::parse("4k3/8/8/8/8/5PPP/6K1/8 w - - 0 1");
-        assert_eq!(king_safety(&marched, PHASE_MAX), 0);
+        assert_eq!(king_safety(&marched, default_params(), PHASE_MAX), 0);
     }
 
     #[test]
@@ -760,5 +830,28 @@ mod tests {
         let with = eval(&board, king_safety_only());
         let without = eval(&board, EvalConfig::material_only());
         assert!(with > without);
+    }
+
+    #[test]
+    fn eval_with_default_params_equals_eval() {
+        // The default-params path must be byte-identical to the `eval` wrapper.
+        let board =
+            Board::parse("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        assert_eq!(
+            eval_with(&board, default_params(), EvalConfig::all()),
+            eval(&board, EvalConfig::all())
+        );
+    }
+
+    #[test]
+    fn eval_with_custom_params_reflects_weight_changes() {
+        // Bumping the queen's material weight by 100 must lift a one-queen-up
+        // position's eval by exactly 100 — proves params flow through eval_with.
+        let board = Board::parse("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+        let base = eval(&board, EvalConfig::material_only());
+        let mut params = EvalParams::default();
+        params.material[4] += 100;
+        let bumped = eval_with(&board, &params, EvalConfig::material_only());
+        assert_eq!(bumped - base, 100);
     }
 }

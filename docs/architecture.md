@@ -139,6 +139,8 @@ The TT also exposes a `Hash` spin option (not a `bool` on `SearchConfig`): `seto
 
 `torte/search/eval.rs` — `eval(&Board, EvalConfig) -> i32` returns a centipawn score from the side-to-move's perspective. `EvalConfig` is a small struct of `bool` flags (one per positional term); `EvalConfig::material_only()` and `EvalConfig::all()` are the convenience constructors.
 
+All evaluation *weights* — material values, every PST entry, mobility coefficients, pawn-structure penalties, the bishop-pair and king-safety bonuses (~770 values) — live in an `EvalParams` struct as runtime data rather than `const`s, so a texel-tuning pass can fit them to game outcomes. `EvalParams::default()` reproduces the hand-tuned tables exactly; `default_params()` caches one shared instance behind a `OnceLock`. `eval` is a thin wrapper that calls `eval_with(&Board, &EvalParams, EvalConfig)` with the default params — `eval_with` is the form the tuner uses to score positions under trial weights.
+
 - **Material**: P=100, N=320, B=330, R=500, Q=900, K=0. Exposed as `PIECE_VALUES` for the MVV-LVA code.
 - **Piece-square tables** (`piece_square_tables`): per-piece 64-entry `i32` arrays from white's perspective, indexed so `PST[0] = a1`. Black pieces look up `PST[sq ^ 56]` to mirror the rank. Tables are tapered: separate MG/EG arrays for each piece, lerped by game phase. Mobility (per-piece move counts, weighted) is added under the same flag.
 - **Pawn structure** (`pawn_structure`): doubled (penalty per extra pawn on a file), isolated (no friendly pawn on an adjacent file), and passed (no enemy pawn on the same/adjacent file ahead). The passed-pawn bonus is rank-scaled and phase-scaled to ~2× in a pure pawn endgame.
