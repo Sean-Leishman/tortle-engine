@@ -18,7 +18,7 @@ src/
   lib.rs                        // library-crate root; `pub mod torte` — re-exports the engine for external consumers (ziggy-knight frontend)
   main.rs                       // binary entry; constructs a Torte from the `chess` lib crate and calls run()
   torte/
-    mod.rs                      // declares: board, core, movegen, search, torte, uci
+    mod.rs                      // declares: board, core, movegen, search, torte, tune, uci
     torte.rs                    // Torte struct; run() initializes magic tables, parses startpos, delegates to uci::run
     uci.rs                      // UCI protocol loop: uci/isready/ucinewgame/position/go/setoption/quit
     board/
@@ -37,6 +37,8 @@ src/
       eval.rs                   // EvalParams weights + tapered PSTs/mobility/pawn structure/bishop pair/king safety; eval(board, EvalConfig) & eval_with(board, &EvalParams, EvalConfig)
       search.rs                 // SearchConfig, AbortSignal, killers/history, negamax, qsearch, iterative_deepening, aspiration windows, NMP/LMR/futility/razoring
       transposition.rs          // Zobrist keys+hash (incremental in apply_move), TTEntry, Bound, TranspositionTable
+    tune/
+      dataset.rs                // texel-tuning corpus loader: quiet-labeled.epd -> Sample{board, result}
 ```
 
 ## How to run / dev
@@ -113,6 +115,7 @@ REPL conveniences alongside UCI: `d`/`board` prints the position + current `Sear
 
 A running journal of substantial changes, newest at the top. Each entry should reference its `jj` commit and note: what changed, *why* (the intent), and any visible side-effect (test count, perf number, qualitative play difference). Don't log mechanical refactors or single-line typo fixes.
 
+- **2026-05-22 — tune: texel dataset loader (Stage 2)** — new `torte::tune` module. `tune/dataset.rs` parses the Zurichess `quiet-labeled.epd` corpus (725k quiet positions — a four-field FEN plus the `c9` game-result opcode) into `Sample { board, result }` pairs, `result` being the White-POV outcome probability (1.0 win / 0.5 draw / 0.0 loss) the tuner regresses against. Entry points `parse_epd_line` / `load_epd_reader` / `load_epd`. The 41 MB corpus lives in a gitignored `data/`. An `#[ignore]`d test confirms all 725k real lines parse and `Board::parse` accepts every FEN. Stage 2 of the `docs/neural-roadmap.md` texel track. (5 new tests + 1 ignored full-corpus check, 142 total.)
 - **2026-05-22 — eval: parameterize weights into `EvalParams` (texel-tuning prep)** — every eval weight — material, all 12 PST arrays, mobility coefficients, pawn-structure penalties, bishop-pair and king-safety bonuses, ~770 values — moved from `const`s into a runtime `EvalParams` struct. `EvalParams::default()` reproduces the hand-tuned tables exactly (the 23 existing eval tests pin this — zero behaviour change); `default_params()` caches one shared instance behind a `OnceLock`. `eval(board, cfg)` is now a thin wrapper over `eval_with(board, &EvalParams, cfg)` — the latter is what the upcoming texel tuner calls to score positions under trial weights. Stage 1 of the `docs/neural-roadmap.md` texel track. (2 new tests, 135 total.)
 - **2026-05-22 — uci: interactive `play` command (`b7defe1`)** — `play [white|black] [ms]` runs a human-vs-engine game inside the existing REPL loop: the human plays the named side (default White), the engine thinks `ms` ms/move (default 1000) via `iterative_deepening_with_tt`. Typed moves are matched against `generate_legal_moves` rather than `Move::from_uci`, so malformed input cannot panic, and a bare 4-char move onto the last rank auto-promotes to a queen. Detects checkmate/stalemate/50-move and returns a `PlayOutcome` so the terminal state is testable; engine eval is reported White-POV like a normal eval bar. (6 new tests, 133 total.)
 - **2026-05-22 — search: late move pruning (toggleable; `20e6531`, UCI wiring in `b7defe1`)** — at shallow depths (`depth ≤ LMP_MAX_DEPTH = 3`), once `lmp_threshold(depth) = 3 + depth²` moves have been searched at a node, every remaining quiet non-promotion move is skipped outright. Unlike LMR (which reduces the tail), LMP drops it — leaning entirely on move ordering having surfaced the strong moves first. Guarded against in-check nodes and mate-bounded α; the first (best-ordered) move is always searched. New toggle `LateMovePruning` (default on). Roadmap item #1, now landed. (4 new tests, 127 total.)
