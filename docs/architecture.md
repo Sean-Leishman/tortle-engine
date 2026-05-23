@@ -170,6 +170,24 @@ The engine speaks UCI over stdin/stdout via `torte/uci.rs`. `Torte::run` initial
 - `stop`, `ponderhit`, `debug`, `register` — accepted and silently ignored.
 - `quit` / `exit` — clean exit. EOF on stdin also exits.
 
+## Texel tuner
+
+`torte/tune/` is an offline tool — not part of the UCI engine runtime — that fits the `EvalParams` weights to game outcomes by the original Texel local-search method (coordinate descent). It is invoked via the `torte tune` subcommand on the binary, dispatched in `main.rs` before the UCI loop starts.
+
+- `tune/dataset.rs` loads a labelled EPD corpus (e.g. `data/quiet-labeled.epd`, 725k positions) into `Sample { board, result: f64 }` pairs. `result` is the White-POV outcome probability (1.0 / 0.5 / 0.0) — the regression target.
+- `tune/tuner.rs` is the optimizer:
+  - `sigmoid(score, k)` maps a White-POV centipawn score to a win probability.
+  - `mean_squared_error(samples, params, k)` is the texel objective. Summed in parallel across the available CPUs via `thread::scope` for corpora above `PARALLEL_THRESHOLD` samples; single-threaded below (keeps unit tests fast).
+  - `fit_k` 1-D-scans the sigmoid scaling constant on the baseline params (held fixed afterward).
+  - `descent_pass` walks every tunable weight (skipping the pinned pawn-material and king-material slots), trying `±step`, keeping whichever direction reduces the MSE. `tune` repeats it under the step schedule `[16, 8, 4, 2, 1]` until each level exhausts.
+  - `format_tuned_params` renders the tuned `EvalParams` as a Rust `EvalParams::tuned()` constructor that can be pasted into `eval.rs`.
+
+Coordinate descent (rather than gradient descent) is intentional: every MSE trial calls the real `eval_with`, so there is no separate feature extractor that could drift out of sync with the evaluation. The trade-off is convergence speed — adaptive step sizing offsets it.
+
+The CLI orchestrator (`tune::run_cli`) prints per-pass progress to stderr and writes the `tuned()` source to stdout, so `torte tune --positions 1500 > tuned.rs` captures just the Rust.
+
+## REPL conveniences
+
 REPL conveniences (not part of UCI but handy for human use through the same loop):
 
 - `d` or `board` — pretty-prints the current board via the `Debug` impl.

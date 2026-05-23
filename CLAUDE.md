@@ -39,6 +39,7 @@ src/
       transposition.rs          // Zobrist keys+hash (incremental in apply_move), TTEntry, Bound, TranspositionTable
     tune/
       dataset.rs                // texel-tuning corpus loader: quiet-labeled.epd -> Sample{board, result}
+      tuner.rs                  // Texel coordinate descent on EvalParams; format_tuned_params emits Rust source
 ```
 
 ## How to run / dev
@@ -48,6 +49,7 @@ cargo run --release      # release binary at target/release/torte; recommended f
 cargo run                # debug; magic-bitboard search at startup takes ~15s
 cargo test --release     # ~3s for normal tests
 cargo test --release -- --ignored   # adds perft depth-5 startpos + depth-3 kiwipete (~2s more)
+cargo run --release -- tune [<epd-path>] [--positions N]   # offline texel tuner; emits EvalParams::tuned() on stdout
 ```
 
 The engine starts speaking UCI on stdin:
@@ -115,6 +117,7 @@ REPL conveniences alongside UCI: `d`/`board` prints the position + current `Sear
 
 A running journal of substantial changes, newest at the top. Each entry should reference its `jj` commit and note: what changed, *why* (the intent), and any visible side-effect (test count, perf number, qualitative play difference). Don't log mechanical refactors or single-line typo fixes.
 
+- **2026-05-23 — tune: texel coordinate-descent tuner + CLI (Stage 3)** — `torte::tune::tuner` is the optimizer. `fit_k` 1-D-scans the sigmoid scaling constant K once on the baseline; `descent_pass` walks every tunable weight (skipping the pinned pawn-material and king-material slots — 789 of 791 are free), trying ±step and keeping whichever direction reduces `mean_squared_error(corpus, params, K)`; `tune` runs `descent_pass` under the step schedule `[16, 8, 4, 2, 1]` until each level exhausts. MSE is summed in parallel across the available CPUs via `thread::scope` (single-threaded below 8192 samples). Coordinate descent (not gradient descent) is intentional: every trial calls the real `eval_with`, so there is no separate feature extractor that could drift out of sync. New `torte tune [<epd>] [--positions N]` subcommand (in `main.rs`) loads the corpus, runs the tuner, and emits an `EvalParams::tuned()` Rust constructor on stdout (paste into `eval.rs` and point `default_params()` at it to adopt). Stage 3 of the `docs/neural-roadmap.md` texel track. (6 new tests, 146 total.)
 - **2026-05-22 — tune: texel dataset loader (Stage 2)** — new `torte::tune` module. `tune/dataset.rs` parses the Zurichess `quiet-labeled.epd` corpus (725k quiet positions — a four-field FEN plus the `c9` game-result opcode) into `Sample { board, result }` pairs, `result` being the White-POV outcome probability (1.0 win / 0.5 draw / 0.0 loss) the tuner regresses against. Entry points `parse_epd_line` / `load_epd_reader` / `load_epd`. The 41 MB corpus lives in a gitignored `data/`. An `#[ignore]`d test confirms all 725k real lines parse and `Board::parse` accepts every FEN. Stage 2 of the `docs/neural-roadmap.md` texel track. (5 new tests + 1 ignored full-corpus check, 142 total.)
 - **2026-05-22 — eval: parameterize weights into `EvalParams` (texel-tuning prep)** — every eval weight — material, all 12 PST arrays, mobility coefficients, pawn-structure penalties, bishop-pair and king-safety bonuses, ~770 values — moved from `const`s into a runtime `EvalParams` struct. `EvalParams::default()` reproduces the hand-tuned tables exactly (the 23 existing eval tests pin this — zero behaviour change); `default_params()` caches one shared instance behind a `OnceLock`. `eval(board, cfg)` is now a thin wrapper over `eval_with(board, &EvalParams, cfg)` — the latter is what the upcoming texel tuner calls to score positions under trial weights. Stage 1 of the `docs/neural-roadmap.md` texel track. (2 new tests, 135 total.)
 - **2026-05-22 — uci: interactive `play` command (`b7defe1`)** — `play [white|black] [ms]` runs a human-vs-engine game inside the existing REPL loop: the human plays the named side (default White), the engine thinks `ms` ms/move (default 1000) via `iterative_deepening_with_tt`. Typed moves are matched against `generate_legal_moves` rather than `Move::from_uci`, so malformed input cannot panic, and a bare 4-char move onto the last rank auto-promotes to a queen. Detects checkmate/stalemate/50-move and returns a `PlayOutcome` so the terminal state is testable; engine eval is reported White-POV like a normal eval bar. (6 new tests, 133 total.)
@@ -154,7 +157,7 @@ A running journal of substantial changes, newest at the top. Each entry should r
 
 The previous roadmap (killers/history, tapered eval, NMP, `Hash` option, incremental Zobrist, mid-search abort, aspiration windows, late-move pruning) is **all landed**. The next tier, smallest-first:
 
-1. **Eval tuning (texel)** — the current eval weights (mobility constants, `PASSED_PAWN_BONUS`, bishop-pair, king-safety, every PST entry) are hand-picked, never fitted. Texel-tune them by logistic-regression-fitting eval → game outcome over a self-play corpus. Needs a data pipeline and an offline tuner; see `docs/neural-roadmap.md` Steps 0–1. **This is the current focus.**
+1. **Eval tuning (texel)** — the tuner is built (`torte::tune` — Texel coordinate descent calling the real `eval_with`, parallel MSE; CLI: `torte tune --positions N`). What remains is running it on the full 725k corpus, pasting the emitted `EvalParams::tuned()` into `eval.rs`, and gauntleting tuned-vs-baseline (which doubles as the strength-measurement harness the project currently lacks — all existing perf numbers are search-speed, not playing strength). After that, further eval refinements: rook on (semi-)open file, knight outposts, tempo bonus. See `docs/neural-roadmap.md`. **This is the current focus.**
 2. **Check extensions** — extend depth by 1 when the side-to-move is in check at the root of a subtree. Small change, real Elo.
 3. **Internal iterative deepening (IID)** — on TT misses at PV nodes of moderate depth, do a shallow search first to populate a TT-move ordering hint.
 4. **Eval refinements** — rook on (semi-)open file, knight outposts, tempo bonus. Each ~one new toggle.
