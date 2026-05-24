@@ -2,7 +2,7 @@ use crate::torte::board::board::Board;
 use crate::torte::board::pieces::Color;
 use crate::torte::core::piece_move::Move;
 use crate::torte::movegen::generator::{generate_legal_moves, is_attacked, king_square};
-use crate::torte::search::eval::{eval, EvalConfig, PIECE_VALUES};
+use crate::torte::search::eval::{default_params, eval_with, EvalConfig, EvalParams, PIECE_VALUES};
 use crate::torte::search::transposition::{Bound, TTEntry, TranspositionTable};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -265,10 +265,79 @@ where
     iterative_deepening_with_tt(board, max_depth, config, deadline, &mut tt, on_iteration)
 }
 
+// Back-compat wrappers around the params-taking `_p` variants. Each forwards
+// to its `_p` counterpart using `default_params()` so every existing caller
+// — tests, the UCI loop, the `play` command — keeps its unchanged signature.
+// The `_p` variants are what the gauntlet uses to play under custom
+// `EvalParams`.
+
 pub fn iterative_deepening_with_tt<F>(
     board: &Board,
     max_depth: u32,
     config: SearchConfig,
+    deadline: Option<Instant>,
+    tt: &mut TranspositionTable,
+    on_iteration: F,
+) -> Option<(Move, i32)>
+where
+    F: FnMut(u32, Move, i32, Duration),
+{
+    iterative_deepening_with_tt_p(
+        board, max_depth, config, default_params(), deadline, tt, on_iteration,
+    )
+}
+
+pub fn iterative_deepening_with_abort<F>(
+    board: &Board,
+    max_depth: u32,
+    config: SearchConfig,
+    abort: AbortSignal,
+    tt: &mut TranspositionTable,
+    on_iteration: &mut F,
+) -> Option<(Move, i32)>
+where
+    F: FnMut(u32, Move, i32, Duration),
+{
+    iterative_deepening_with_abort_p(
+        board, max_depth, config, default_params(), abort, tt, on_iteration,
+    )
+}
+
+pub fn find_best_move_with_tt(
+    board: &Board,
+    depth: u32,
+    config: SearchConfig,
+    tt: &mut TranspositionTable,
+    killers: &mut KillerTable,
+    history: &mut HistoryTable,
+    abort: &AbortSignal,
+) -> Option<(Move, i32)> {
+    find_best_move_with_tt_p(
+        board, depth, config, default_params(), tt, killers, history, abort,
+    )
+}
+
+pub fn find_best_move_with_window(
+    board: &Board,
+    depth: u32,
+    alpha: i32,
+    beta: i32,
+    config: SearchConfig,
+    tt: &mut TranspositionTable,
+    killers: &mut KillerTable,
+    history: &mut HistoryTable,
+    abort: &AbortSignal,
+) -> Option<(Move, i32)> {
+    find_best_move_with_window_p(
+        board, depth, alpha, beta, config, default_params(), tt, killers, history, abort,
+    )
+}
+
+pub fn iterative_deepening_with_tt_p<F>(
+    board: &Board,
+    max_depth: u32,
+    config: SearchConfig,
+    params: &EvalParams,
     deadline: Option<Instant>,
     tt: &mut TranspositionTable,
     mut on_iteration: F,
@@ -276,10 +345,11 @@ pub fn iterative_deepening_with_tt<F>(
 where
     F: FnMut(u32, Move, i32, Duration),
 {
-    iterative_deepening_with_abort(
+    iterative_deepening_with_abort_p(
         board,
         max_depth,
         config,
+        params,
         AbortSignal::with_deadline(deadline),
         tt,
         &mut on_iteration,
@@ -289,10 +359,11 @@ where
 /// Like `iterative_deepening_with_tt`, but accepts a full `AbortSignal`
 /// (deadline + optional stop flag) so a UCI `stop` can interrupt the search
 /// mid-iteration when `config.mid_search_abort` is on.
-pub fn iterative_deepening_with_abort<F>(
+pub fn iterative_deepening_with_abort_p<F>(
     board: &Board,
     max_depth: u32,
     config: SearchConfig,
+    params: &EvalParams,
     abort: AbortSignal,
     tt: &mut TranspositionTable,
     on_iteration: &mut F,
@@ -313,7 +384,7 @@ where
         }
 
         let result = search_one_iteration(
-            board, d, &last_best, config, tt, &mut killers, &mut history, &abort,
+            board, d, &last_best, config, params, tt, &mut killers, &mut history, &abort,
         );
         // If the iteration was interrupted mid-flight, its result is unreliable —
         // discard it and fall back to the deepest fully-completed iteration.
@@ -344,45 +415,47 @@ fn search_one_iteration(
     depth: u32,
     last_best: &Option<(Move, i32)>,
     config: SearchConfig,
+    params: &EvalParams,
     tt: &mut TranspositionTable,
     killers: &mut KillerTable,
     history: &mut HistoryTable,
     abort: &AbortSignal,
 ) -> Option<(Move, i32)> {
     if !config.aspiration_windows || depth < ASPIRATION_MIN_DEPTH {
-        return find_best_move_with_tt(board, depth, config, tt, killers, history, abort);
+        return find_best_move_with_tt_p(board, depth, config, params, tt, killers, history, abort);
     }
     let prev_score = match *last_best {
         Some((_, s)) if s.abs() < MATE_SCORE - 1000 => s,
         // First iteration or near-mate score: no useful window to narrow to.
-        _ => return find_best_move_with_tt(board, depth, config, tt, killers, history, abort),
+        _ => return find_best_move_with_tt_p(board, depth, config, params, tt, killers, history, abort),
     };
 
     let alpha = prev_score - ASPIRATION_DELTA;
     let beta = prev_score + ASPIRATION_DELTA;
     let result =
-        find_best_move_with_window(board, depth, alpha, beta, config, tt, killers, history, abort)?;
+        find_best_move_with_window_p(board, depth, alpha, beta, config, params, tt, killers, history, abort)?;
     let (_, score) = result;
     if score <= alpha || score >= beta {
         // Fail high/low: the true score lies outside our guess. Re-search at
         // full width to get the correct best move and score.
-        find_best_move_with_tt(board, depth, config, tt, killers, history, abort)
+        find_best_move_with_tt_p(board, depth, config, params, tt, killers, history, abort)
     } else {
         Some(result)
     }
 }
 
-pub fn find_best_move_with_tt(
+pub fn find_best_move_with_tt_p(
     board: &Board,
     depth: u32,
     config: SearchConfig,
+    params: &EvalParams,
     tt: &mut TranspositionTable,
     killers: &mut KillerTable,
     history: &mut HistoryTable,
     abort: &AbortSignal,
 ) -> Option<(Move, i32)> {
-    find_best_move_with_window(
-        board, depth, -INFINITY, INFINITY, config, tt, killers, history, abort,
+    find_best_move_with_window_p(
+        board, depth, -INFINITY, INFINITY, config, params, tt, killers, history, abort,
     )
 }
 
@@ -391,12 +464,13 @@ pub fn find_best_move_with_tt(
 /// in the tree. Returns the best move and its score; the score may be
 /// outside the window (fail-high / fail-low), and the caller is expected
 /// to detect that and re-search if needed.
-pub fn find_best_move_with_window(
+pub fn find_best_move_with_window_p(
     board: &Board,
     depth: u32,
     alpha: i32,
     beta: i32,
     config: SearchConfig,
+    params: &EvalParams,
     tt: &mut TranspositionTable,
     killers: &mut KillerTable,
     history: &mut HistoryTable,
@@ -438,6 +512,7 @@ pub fn find_best_move_with_window(
             -best_score,
             1,
             config,
+            params,
             tt,
             killers,
             history,
@@ -475,6 +550,7 @@ fn negamax(
     beta: i32,
     ply: u32,
     config: SearchConfig,
+    params: &EvalParams,
     tt: &mut TranspositionTable,
     killers: &mut KillerTable,
     history: &mut HistoryTable,
@@ -510,9 +586,9 @@ fn negamax(
 
     if depth == 0 {
         return if config.quiescence {
-            qsearch(board, alpha, beta, ply, config, history, abort, nodes)
+            qsearch(board, alpha, beta, ply, config, params, history, abort, nodes)
         } else {
-            eval(board, config.eval_config())
+            eval_with(board, params, config.eval_config())
         };
     }
 
@@ -535,9 +611,9 @@ fn negamax(
         && in_safe_window
     {
         let se = *static_eval
-            .get_or_insert_with(|| eval(board, config.eval_config()));
+            .get_or_insert_with(|| eval_with(board, params, config.eval_config()));
         if se + razor_margin(depth) < alpha {
-            let score = qsearch(board, alpha, beta, ply, config, history, abort, nodes);
+            let score = qsearch(board, alpha, beta, ply, config, params, history, abort, nodes);
             if config.mid_search_abort && abort.fire() {
                 return alpha;
             }
@@ -574,6 +650,7 @@ fn negamax(
             -beta + 1,
             ply + 1,
             config,
+            params,
             tt,
             killers,
             history,
@@ -609,7 +686,7 @@ fn negamax(
         && in_safe_window
         && {
             let se = *static_eval
-                .get_or_insert_with(|| eval(board, config.eval_config()));
+                .get_or_insert_with(|| eval_with(board, params, config.eval_config()));
             se + futility_margin(depth) <= alpha
         };
 
@@ -655,6 +732,7 @@ fn negamax(
                 -alpha,
                 ply + 1,
                 config,
+                params,
                 tt,
                 killers,
                 history,
@@ -669,6 +747,7 @@ fn negamax(
                 -alpha,
                 ply + 1,
                 config,
+                params,
                 tt,
                 killers,
                 history,
@@ -686,6 +765,7 @@ fn negamax(
                 -alpha,
                 ply + 1,
                 config,
+                params,
                 tt,
                 killers,
                 history,
@@ -780,6 +860,7 @@ fn qsearch(
     beta: i32,
     ply: u32,
     config: SearchConfig,
+    params: &EvalParams,
     history: &HistoryTable,
     abort: &AbortSignal,
     nodes: &mut u64,
@@ -791,7 +872,7 @@ fn qsearch(
     {
         return 0;
     }
-    let stand_pat = eval(board, config.eval_config());
+    let stand_pat = eval_with(board, params, config.eval_config());
     if stand_pat >= beta {
         return beta;
     }
@@ -809,7 +890,7 @@ fn qsearch(
     for m in moves {
         let mut next = *board;
         next.apply_move(m).unwrap();
-        let score = -qsearch(&next, -beta, -alpha, ply + 1, config, history, abort, nodes);
+        let score = -qsearch(&next, -beta, -alpha, ply + 1, config, params, history, abort, nodes);
         if config.mid_search_abort && abort.fire() {
             return alpha;
         }
