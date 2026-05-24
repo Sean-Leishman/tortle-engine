@@ -40,6 +40,7 @@ src/
     tune/
       dataset.rs                // texel-tuning corpus loader: quiet-labeled.epd -> Sample{board, result}
       tuner.rs                  // Texel coordinate descent on EvalParams; format_tuned_params emits Rust source
+      gauntlet.rs               // engine-vs-engine harness: play_game + run_gauntlet → score + Elo estimate
 ```
 
 ## How to run / dev
@@ -50,6 +51,7 @@ cargo run                # debug; magic-bitboard search at startup takes ~15s
 cargo test --release     # ~3s for normal tests
 cargo test --release -- --ignored   # adds perft depth-5 startpos + depth-3 kiwipete (~2s more)
 cargo run --release -- tune [<epd-path>] [--positions N]   # offline texel tuner; emits EvalParams::tuned() on stdout
+cargo run --release -- gauntlet [--games N] [--depth D] [--max-plies P]   # tuned-vs-baseline match; emits score + Elo estimate
 ```
 
 The engine starts speaking UCI on stdin:
@@ -117,6 +119,7 @@ REPL conveniences alongside UCI: `d`/`board` prints the position + current `Sear
 
 A running journal of substantial changes, newest at the top. Each entry should reference its `jj` commit and note: what changed, *why* (the intent), and any visible side-effect (test count, perf number, qualitative play difference). Don't log mechanical refactors or single-line typo fixes.
 
+- **2026-05-23 — tune: engine-vs-engine gauntlet harness (Stage 4b)** — `torte::tune::gauntlet` plays fixed-depth games between two `EvalParams` sets, alternating which colour gets the tuned weights. Each side keeps its own `TranspositionTable` / killer / history so per-player caches don't cross-contaminate. `play_game` returns an `Outcome` (`WhiteWin`/`BlackWin`/`Draw` — draw covers stalemate, 50-move rule, and the `max_plies` cap). `run_gauntlet` strides through openings (default `data/quiet-labeled.epd`), tallies a `GauntletResult`, and `elo_estimate` reports the standard `-400·log10(1/score − 1)`. New `torte gauntlet [--games N] [--depth D] [--max-plies P] [--openings <path>]` subcommand. First 10-game smoke at depth 3 vs the 50k-tuned weights returned score 0.45 (Elo ≈ −35) — wildly underpowered but the harness works; a real result needs hundreds of games and likely a larger texel run. Stage 4 of `docs/neural-roadmap.md`. (5 new tests, 153 total.)
 - **2026-05-23 — search: thread `&EvalParams` through search; add `_p` variants (Stage 4a)** — `negamax`, `qsearch`, `search_one_iteration`, `find_best_move_with_window`, `find_best_move_with_tt`, `iterative_deepening_with_abort`, `iterative_deepening_with_tt` now have `_p`-suffix variants that take an explicit `params: &EvalParams`. Old signatures stay as thin wrappers passing `default_params()`, so every existing caller — tests, UCI, the `play` command — is byte-identical. The `_p` variants are what the upcoming gauntlet uses to play baseline-vs-tuned games. (0 new tests, 148 total.)
 - **2026-05-23 — eval: add `EvalParams::tuned()` from a 50k-position texel run** — pasted the constructor emitted by `torte tune --positions 50000` into `eval.rs` (84 passes across the `[16,8,4,2,1]` step schedule, K = 1.4147, MSE 0.0653 → 0.0579 = 11.27% reduction). **Purely additive** — `default_params()` still returns the hand-tuned `EvalParams::default()`; Stage 4's gauntlet harness will A/B baseline vs tuned before switching defaults. The 50k subsample overfits in places (queen material at 1146 cp, a few PST squares at ±500); a full-corpus run can clean those up once Stage 4 confirms the methodology works. (2 new tests, 148 total.)
 - **2026-05-23 — tune: texel coordinate-descent tuner + CLI (Stage 3)** — `torte::tune::tuner` is the optimizer. `fit_k` 1-D-scans the sigmoid scaling constant K once on the baseline; `descent_pass` walks every tunable weight (skipping the pinned pawn-material and king-material slots — 789 of 791 are free), trying ±step and keeping whichever direction reduces `mean_squared_error(corpus, params, K)`; `tune` runs `descent_pass` under the step schedule `[16, 8, 4, 2, 1]` until each level exhausts. MSE is summed in parallel across the available CPUs via `thread::scope` (single-threaded below 8192 samples). Coordinate descent (not gradient descent) is intentional: every trial calls the real `eval_with`, so there is no separate feature extractor that could drift out of sync. New `torte tune [<epd>] [--positions N]` subcommand (in `main.rs`) loads the corpus, runs the tuner, and emits an `EvalParams::tuned()` Rust constructor on stdout (paste into `eval.rs` and point `default_params()` at it to adopt). Stage 3 of the `docs/neural-roadmap.md` texel track. (6 new tests, 146 total.)

@@ -3,9 +3,11 @@
 //! corpus). See `docs/neural-roadmap.md` for the wider plan.
 
 pub mod dataset;
+pub mod gauntlet;
 pub mod tuner;
 
 use crate::torte::search::eval::EvalParams;
+use crate::torte::search::search::SearchConfig;
 
 /// CLI entry for the `torte tune [<epd-path>] [--positions N]` subcommand.
 ///
@@ -71,4 +73,99 @@ pub fn run_cli(args: &[String]) {
     );
     eprintln!("--- tuned EvalParams::tuned() constructor follows on stdout ---");
     println!("{}", tuner::format_tuned_params(&result.params));
+}
+
+/// CLI entry for the `torte gauntlet [--games N] [--depth D] [--max-plies P]
+/// [--openings <path>]` subcommand. Plays an engine-vs-engine match between
+/// `EvalParams::tuned()` and `EvalParams::default()`, alternating which side
+/// gets the tuned weights, and reports score + Elo estimate.
+pub fn run_gauntlet_cli(args: &[String]) {
+    let mut games: usize = 100;
+    let mut depth: u32 = 4;
+    let mut max_plies: usize = 200;
+    let mut openings_path = String::from("data/quiet-labeled.epd");
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--games" => {
+                if let Some(n) = iter.next().and_then(|s| s.parse().ok()) {
+                    games = n;
+                }
+            }
+            "--depth" => {
+                if let Some(d) = iter.next().and_then(|s| s.parse().ok()) {
+                    depth = d;
+                }
+            }
+            "--max-plies" => {
+                if let Some(p) = iter.next().and_then(|s| s.parse().ok()) {
+                    max_plies = p;
+                }
+            }
+            "--openings" => {
+                if let Some(s) = iter.next() {
+                    openings_path = s.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    crate::torte::movegen::magic::init();
+
+    eprintln!("loading openings from {openings_path} ...");
+    let samples = match dataset::load_epd(&openings_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: cannot read {openings_path}: {err}");
+            return;
+        }
+    };
+    let openings: Vec<_> = samples.iter().map(|s| s.board).collect();
+    eprintln!("loaded {} starting positions", openings.len());
+
+    let tuned = EvalParams::tuned();
+    let baseline = EvalParams::default();
+    let config = SearchConfig::default();
+    eprintln!(
+        "gauntlet: {games} games, depth {depth}, max {max_plies} plies — tuned vs baseline"
+    );
+
+    let result = gauntlet::run_gauntlet(
+        &openings,
+        &tuned,
+        &baseline,
+        config,
+        depth,
+        games,
+        max_plies,
+        |i, tuned_white, outcome, _, r| {
+            let side = if tuned_white { "W" } else { "B" };
+            let outcome_str = match outcome {
+                gauntlet::Outcome::WhiteWin => "1-0",
+                gauntlet::Outcome::BlackWin => "0-1",
+                gauntlet::Outcome::Draw => "1/2",
+            };
+            eprintln!(
+                "game {:>4} (tuned={side})  {outcome_str}    tuned {}W/{}D/{}L  score {:.3}",
+                i + 1,
+                r.wins,
+                r.draws,
+                r.losses,
+                r.score()
+            );
+        },
+    );
+
+    eprintln!();
+    eprintln!(
+        "result: {}W / {}D / {}L over {} games",
+        result.wins, result.draws, result.losses, result.games
+    );
+    eprintln!(
+        "score = {:.4}    Elo estimate = {:+.1}",
+        result.score(),
+        result.elo_estimate()
+    );
 }

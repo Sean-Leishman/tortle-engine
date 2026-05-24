@@ -186,6 +186,8 @@ Coordinate descent (rather than gradient descent) is intentional: every MSE tria
 
 The CLI orchestrator (`tune::run_cli`) prints per-pass progress to stderr and writes the `tuned()` source to stdout, so `torte tune --positions 1500 > tuned.rs` captures just the Rust.
 
+`tune/gauntlet.rs` is the validator. `play_game` runs a single fixed-depth game between two `EvalParams` (with separate per-player `TranspositionTable` / killer / history so the caches don't cross-contaminate), and `run_gauntlet` plays a series of them with the tuned side alternating colour. Outcomes (W/L/D, with draw covering stalemate, the 50-move rule, and the `max_plies` ceiling) are tallied into a `GauntletResult` that reports the standard score `(W + D/2) / games` and an Elo estimate via `-400·log10(1/score − 1)`. The CLI subcommand `torte gauntlet [--games N] [--depth D] [--max-plies P] [--openings <path>]` plays `EvalParams::tuned()` against `EvalParams::default()`. The Stage 4a `_p`-suffix search entries are what the gauntlet calls so it can flip eval params per side.
+
 ## REPL conveniences
 
 REPL conveniences (not part of UCI but handy for human use through the same loop):

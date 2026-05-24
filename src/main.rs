@@ -10,6 +10,10 @@ fn main() {
         tune::run_cli(&args[2..]);
         return;
     }
+    if args.get(1).map(String::as_str) == Some("gauntlet") {
+        tune::run_gauntlet_cli(&args[2..]);
+        return;
+    }
 
     let mut torte = Torte::new();
     torte.run();
