@@ -166,6 +166,10 @@ fn emit_options(config: &SearchConfig) {
         config.tempo
     ));
     emit(&format!(
+        "option name SingularExtensions type check default {}",
+        config.singular_extensions
+    ));
+    emit(&format!(
         "option name Hash type spin default {} min {} max {}",
         DEFAULT_HASH_MB, MIN_HASH_MB, MAX_HASH_MB
     ));
@@ -285,6 +289,11 @@ pub fn apply_setoption(args: &str, config: &mut SearchConfig, tt: &mut Transposi
         "Tempo" => {
             if let Some(b) = parse_bool(&value) {
                 config.tempo = b;
+            }
+        }
+        "SingularExtensions" => {
+            if let Some(b) = parse_bool(&value) {
+                config.singular_extensions = b;
             }
         }
         "Hash" => {
@@ -940,6 +949,16 @@ mod tests {
         assert!(!config.tempo);
         setopt("name Tempo value true", &mut config);
         assert!(config.tempo);
+    }
+
+    #[test]
+    fn setoption_toggles_singular_extensions() {
+        let mut config = SearchConfig::default();
+        assert!(config.singular_extensions);
+        setopt("name SingularExtensions value false", &mut config);
+        assert!(!config.singular_extensions);
+        setopt("name SingularExtensions value true", &mut config);
+        assert!(config.singular_extensions);
     }
 
     #[test]

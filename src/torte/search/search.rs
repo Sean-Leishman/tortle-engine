@@ -105,6 +105,7 @@ pub struct SearchConfig {
     pub rook_on_open_file: bool,
     pub knight_outposts: bool,
     pub tempo: bool,
+    pub singular_extensions: bool,
 }
 
 impl Default for SearchConfig {
@@ -134,6 +135,7 @@ impl Default for SearchConfig {
             rook_on_open_file: true,
             knight_outposts: true,
             tempo: true,
+            singular_extensions: true,
         }
     }
 }
@@ -247,6 +249,21 @@ const IID_MIN_DEPTH: u32 = 4;
 /// search is purely to populate a TT-move ordering hint; it doesn't need to
 /// match the full depth, just be deep enough to surface a sensible best move.
 const IID_REDUCTION: u32 = 2;
+
+/// Minimum depth at which singular extensions are considered. SE adds a half-
+/// depth verification search; doing it cheaply at shallow depths is net-
+/// negative.
+const SE_MIN_DEPTH: u32 = 6;
+
+/// The TT entry's depth must be within this many plies of the current depth
+/// to be eligible for a singular extension check. A loose enough margin
+/// (relative to depth) that older TT entries can still trigger SE.
+const SE_DEPTH_MARGIN: u32 = 3;
+
+/// `singular_beta = tt_score − SE_MARGIN_FACTOR × depth`. The factor controls
+/// how dominant the TT move's score must be vs alternatives: larger means
+/// SE fires more rarely but more confidently.
+const SE_MARGIN_FACTOR: i32 = 4;
 
 pub fn find_best_move(board: &Board, depth: u32) -> Option<(Move, i32)> {
     find_best_move_with(board, depth, SearchConfig::default())
@@ -541,6 +558,7 @@ pub fn find_best_move_with_window_p(
             history,
             abort,
             &mut nodes,
+            None,
         );
         if config.mid_search_abort && abort.fire() {
             // Result of this branch is unreliable; bail out and let the caller
@@ -579,6 +597,7 @@ fn negamax(
     history: &mut HistoryTable,
     abort: &AbortSignal,
     nodes: &mut u64,
+    excluded: Option<Move>,
 ) -> i32 {
     *nodes += 1;
     if config.mid_search_abort
@@ -643,7 +662,7 @@ fn negamax(
         let iid_depth = depth - IID_REDUCTION;
         let _ = negamax(
             board, iid_depth, alpha, beta, ply, config, params,
-            tt, killers, history, abort, nodes,
+            tt, killers, history, abort, nodes, None,
         );
         if config.mid_search_abort && abort.fire() {
             return alpha;
@@ -718,6 +737,7 @@ fn negamax(
             history,
             abort,
             nodes,
+            None,
         );
         if config.mid_search_abort && abort.fire() {
             return alpha;
@@ -763,7 +783,58 @@ fn negamax(
         && in_safe_window;
     let lmp_cutoff = lmp_threshold(depth);
 
+    // Singular extensions: if the TT move's stored score dominates every
+    // alternative by a margin, extend the TT move's own search by 1 ply. The
+    // verification search excludes the TT move and looks for any other move
+    // that can reach `singular_beta`; if none can, the TT move is uniquely
+    // good and worth more depth. Gated by `excluded.is_none()` so the
+    // verification's recursive descent doesn't itself trigger SE.
+    let mut singular_extension: u32 = 0;
+    if config.singular_extensions
+        && excluded.is_none()
+        && config.transposition_table
+        && depth >= SE_MIN_DEPTH
+        && tt_move.is_some()
+    {
+        if let Some(entry) = tt.probe(key) {
+            let tt_depth = entry.depth as u32;
+            let tt_score = retrieve_mate_score(entry.score, ply);
+            let bound_ok = matches!(entry.bound, Bound::Exact | Bound::LowerBound);
+            let depth_ok = tt_depth + SE_DEPTH_MARGIN >= depth;
+            let score_ok = tt_score.abs() < MATE_SCORE - 1000;
+            if bound_ok && depth_ok && score_ok {
+                let margin = (depth as i32) * SE_MARGIN_FACTOR;
+                let singular_beta = tt_score - margin;
+                let se_depth = (depth - 1) / 2;
+                let v = negamax(
+                    board,
+                    se_depth,
+                    singular_beta - 1,
+                    singular_beta,
+                    ply,
+                    config,
+                    params,
+                    tt,
+                    killers,
+                    history,
+                    abort,
+                    nodes,
+                    tt_move,
+                );
+                if config.mid_search_abort && abort.fire() {
+                    return alpha;
+                }
+                if v < singular_beta {
+                    singular_extension = 1;
+                }
+            }
+        }
+    }
+
     for (move_index, m) in moves.into_iter().enumerate() {
+        if Some(m) == excluded {
+            continue;
+        }
         if futility_prune
             && move_index > 0
             && !is_capture(board, m)
@@ -786,6 +857,14 @@ fn negamax(
             && !node_in_check
             && !is_capture(board, m)
             && m.get_promotion().is_none();
+        // Singular extension applies only to the TT move at its full-depth
+        // (non-LMR) call — LMR is gated on move_index ≥ 3 so the TT move
+        // (typically searched first) lands here naturally.
+        let ext = if Some(m) == tt_move {
+            singular_extension
+        } else {
+            0
+        };
         let mut score = if do_lmr {
             -negamax(
                 &next,
@@ -800,11 +879,12 @@ fn negamax(
                 history,
                 abort,
                 nodes,
+                None,
             )
         } else {
             -negamax(
                 &next,
-                depth - 1,
+                depth - 1 + ext,
                 -beta,
                 -alpha,
                 ply + 1,
@@ -815,6 +895,7 @@ fn negamax(
                 history,
                 abort,
                 nodes,
+                None,
             )
         };
         // Re-search at full depth if the reduced search beat alpha — the
@@ -833,6 +914,7 @@ fn negamax(
                 history,
                 abort,
                 nodes,
+                None,
             );
         }
         if config.mid_search_abort && abort.fire() {
@@ -1741,6 +1823,26 @@ mod tests {
         assert!(
             idx(killer) < idx(hist_quiet),
             "killer must sort before a history-maxed quiet"
+        );
+    }
+
+    #[test]
+    fn singular_extensions_search_runs_at_moderate_depth() {
+        // SE's depth gate fires at `depth >= SE_MIN_DEPTH (6)` and requires
+        // an existing TT entry; with iterative deepening + TT enabled the
+        // shallower iterations populate the table, so a depth-6 search
+        // exercises the SE verification path. As with IID, strict score
+        // identity vs SE-off does not hold (the verification search's TT
+        // entries can shift downstream bound interactions); the test
+        // verifies the SE path runs cleanly and produces a finite cp score.
+        let board =
+            pos("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        let (_, score) =
+            iterative_deepening(&board, 6, SearchConfig::default(), None, |_, _, _, _| {})
+                .unwrap();
+        assert!(
+            score.abs() < MATE_SCORE - 1000,
+            "expected a finite cp score, got {score}"
         );
     }
 
