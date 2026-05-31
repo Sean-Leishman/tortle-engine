@@ -360,6 +360,24 @@ fn bishop_pair(board: &Board, params: &EvalParams) -> i32 {
     score
 }
 
+/// Per-rook bonus for sitting on a fully open file (no pawn of either side).
+/// Rooks belong on open files; the back rank can sweep up to the 7th/8th
+/// rank uncontested.
+const ROOK_OPEN_FILE_BONUS: i32 = 25;
+
+/// Per-rook bonus for a semi-open file: no friendly pawn, but an enemy pawn
+/// is present. Smaller than the fully-open value — the enemy pawn at least
+/// limits the rook's forward reach.
+const ROOK_SEMI_OPEN_FILE_BONUS: i32 = 15;
+
+/// Per-knight bonus for an "outpost" — a square in the enemy half that no
+/// enemy pawn can ever attack (no enemy pawn on either adjacent file ahead).
+const KNIGHT_OUTPOST_BONUS: i32 = 25;
+
+/// Static "having the move" bonus for the side to move. Small (≈ a tenth
+/// of a pawn) but consistently positive.
+const TEMPO_BONUS: i32 = 10;
+
 // King-safety pawn shield. A castled king wants friendly pawns on the three
 // files around it: a pawn still on its 2nd rank (directly sheltering the king)
 // is worth more than one that has advanced a square and left a gap behind it.
@@ -402,6 +420,92 @@ fn king_safety(board: &Board, params: &EvalParams, phase: i32) -> i32 {
     raw * phase / PHASE_MAX
 }
 
+/// Rook on (semi-)open file: bonus for each rook on a file with no friendly
+/// pawn. The bonus is larger if no enemy pawn either (fully open). Returns
+/// white-minus-black in centipawns.
+fn rook_on_open_file(board: &Board, params: &EvalParams) -> i32 {
+    let white_pawns = board.bbs[0].board;
+    let black_pawns = board.bbs[6].board;
+    let side = |rooks: u64, own_pawns: u64, enemy_pawns: u64| -> i32 {
+        let mut s = 0;
+        let mut bb = rooks;
+        while bb != 0 {
+            let file = bb.trailing_zeros() % 8;
+            let file_mask = file_bb(file);
+            if own_pawns & file_mask == 0 {
+                s += if enemy_pawns & file_mask == 0 {
+                    params.rook_open_file_bonus
+                } else {
+                    params.rook_semi_open_file_bonus
+                };
+            }
+            bb &= bb - 1;
+        }
+        s
+    };
+    side(board.bbs[3].board, white_pawns, black_pawns)
+        - side(board.bbs[9].board, black_pawns, white_pawns)
+}
+
+/// Knight outposts: bonus for each knight standing on an enemy-half square
+/// no enemy pawn can ever attack — i.e., no enemy pawn on either adjacent
+/// file ahead of the knight (where "ahead" is relative to the knight's
+/// colour). Knights on those squares pressure the enemy position with no
+/// easy way to be dislodged. Returns white-minus-black in centipawns.
+fn knight_outposts(board: &Board, params: &EvalParams) -> i32 {
+    let white_pawns = board.bbs[0].board;
+    let black_pawns = board.bbs[6].board;
+    let mut score = 0;
+
+    // White knights: outpost-eligible on bit-ranks 3..=5 (chess ranks 4-6).
+    // Threat comes from black pawns on adjacent files at strictly higher
+    // bit-rank (ahead = toward bit-rank 7).
+    let mut bb = board.bbs[1].board;
+    while bb != 0 {
+        let sq = bb.trailing_zeros();
+        let rank = sq / 8;
+        let file = sq % 8;
+        if (3..=5).contains(&rank) {
+            let adj = adjacent_files_bb(file);
+            let ahead = if rank == 7 { 0 } else { !0u64 << ((rank + 1) * 8) };
+            if adj & ahead & black_pawns == 0 {
+                score += params.knight_outpost_bonus;
+            }
+        }
+        bb &= bb - 1;
+    }
+
+    // Black knights: outpost-eligible on bit-ranks 2..=4 (chess ranks 3-5).
+    // Threat comes from white pawns on adjacent files at strictly lower
+    // bit-rank (ahead = toward bit-rank 0).
+    let mut bb = board.bbs[7].board;
+    while bb != 0 {
+        let sq = bb.trailing_zeros();
+        let rank = sq / 8;
+        let file = sq % 8;
+        if (2..=4).contains(&rank) {
+            let adj = adjacent_files_bb(file);
+            let ahead = if rank == 0 { 0 } else { (1u64 << (rank * 8)) - 1 };
+            if adj & ahead & white_pawns == 0 {
+                score -= params.knight_outpost_bonus;
+            }
+        }
+        bb &= bb - 1;
+    }
+
+    score
+}
+
+/// Tempo bonus from White's POV: `+tempo` if White is to move, `-tempo` if
+/// Black is. Once `eval_with` flips sign for the side-to-move at the end,
+/// the bonus consistently rewards "whoever has the move".
+fn tempo(board: &Board, params: &EvalParams) -> i32 {
+    match board.side_to_move {
+        Color::White => params.tempo_bonus,
+        Color::Black => -params.tempo_bonus,
+    }
+}
+
 fn pst_value(params: &EvalParams, kind: usize, sq: usize, phase: i32) -> i32 {
     if kind >= 6 {
         return 0;
@@ -437,6 +541,16 @@ pub struct EvalParams {
     pub shield_pawn_home: i32,
     /// King-safety: shield pawn advanced one square from home.
     pub shield_pawn_advanced: i32,
+    /// Per-rook bonus for a fully open file (no pawn of either colour).
+    pub rook_open_file_bonus: i32,
+    /// Per-rook bonus for a semi-open file (no friendly pawn, enemy pawn
+    /// present). Smaller than the fully-open bonus.
+    pub rook_semi_open_file_bonus: i32,
+    /// Per-knight bonus for sitting on an outpost — a square in the enemy
+    /// half no enemy pawn can ever attack.
+    pub knight_outpost_bonus: i32,
+    /// Tempo bonus for the side to move (static "having the move" reward).
+    pub tempo_bonus: i32,
 }
 
 impl Default for EvalParams {
@@ -461,6 +575,10 @@ impl Default for EvalParams {
             bishop_pair_bonus: BISHOP_PAIR_BONUS,
             shield_pawn_home: SHIELD_PAWN_HOME,
             shield_pawn_advanced: SHIELD_PAWN_ADVANCED,
+            rook_open_file_bonus: ROOK_OPEN_FILE_BONUS,
+            rook_semi_open_file_bonus: ROOK_SEMI_OPEN_FILE_BONUS,
+            knight_outpost_bonus: KNIGHT_OUTPOST_BONUS,
+            tempo_bonus: TEMPO_BONUS,
         }
     }
 }
@@ -614,6 +732,12 @@ impl EvalParams {
             bishop_pair_bonus: 48,
             shield_pawn_home: 19,
             shield_pawn_advanced: 14,
+            // The rook / knight / tempo refinements were added after the
+            // 250k texel run, so they're left at the hand-tuned defaults.
+            rook_open_file_bonus: ROOK_OPEN_FILE_BONUS,
+            rook_semi_open_file_bonus: ROOK_SEMI_OPEN_FILE_BONUS,
+            knight_outpost_bonus: KNIGHT_OUTPOST_BONUS,
+            tempo_bonus: TEMPO_BONUS,
         }
     }
 }
@@ -638,6 +762,12 @@ pub struct EvalConfig {
     pub bishop_pair: bool,
     /// Pawn-shield bonus for a castled king (phase-scaled).
     pub king_safety: bool,
+    /// Per-rook bonus for sitting on a (semi-)open file.
+    pub rook_on_open_file: bool,
+    /// Per-knight bonus for sitting on an enemy-half outpost.
+    pub knight_outposts: bool,
+    /// Static "having the move" bonus for the side to move.
+    pub tempo: bool,
 }
 
 impl EvalConfig {
@@ -648,6 +778,9 @@ impl EvalConfig {
             pawn_structure: false,
             bishop_pair: false,
             king_safety: false,
+            rook_on_open_file: false,
+            knight_outposts: false,
+            tempo: false,
         }
     }
 
@@ -658,6 +791,9 @@ impl EvalConfig {
             pawn_structure: true,
             bishop_pair: true,
             king_safety: true,
+            rook_on_open_file: true,
+            knight_outposts: true,
+            tempo: true,
         }
     }
 }
@@ -711,6 +847,15 @@ pub fn eval_with(board: &Board, params: &EvalParams, cfg: EvalConfig) -> i32 {
     if cfg.king_safety {
         score += king_safety(board, params, phase);
     }
+    if cfg.rook_on_open_file {
+        score += rook_on_open_file(board, params);
+    }
+    if cfg.knight_outposts {
+        score += knight_outposts(board, params);
+    }
+    if cfg.tempo {
+        score += tempo(board, params);
+    }
     if board.side_to_move == Color::White {
         score
     } else {
@@ -756,9 +901,13 @@ mod tests {
     #[test]
     fn startpos_is_balanced_with_pst() {
         // White and black are mirror-symmetric in the start position, so PST
-        // contributions must cancel exactly.
+        // contributions must cancel exactly. Tempo is disabled because it's a
+        // directional bonus that breaks the symmetry assumption by design.
         let board = Board::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
-        assert_eq!(eval(&board, EvalConfig::all()), 0);
+        assert_eq!(
+            eval(&board, EvalConfig { tempo: false, ..EvalConfig::all() }),
+            0
+        );
     }
 
     #[test]
@@ -863,14 +1012,17 @@ mod tests {
         // evaluate to 0 with PST enabled. e1 = b'a..h'[4] + rank 1, e8 = mirror.
         let board = Board::parse("4k3/8/8/8/8/8/8/3NK3 w - - 0 1");
         let mirrored = Board::parse("3nk3/8/8/8/8/8/8/4K3 w - - 0 1");
+        let cfg = EvalConfig { tempo: false, ..EvalConfig::all() };
         // White knight on d1 only.
-        let v1 = eval(&board, EvalConfig::all());
+        let v1 = eval(&board, cfg);
         // Black knight on d8 only.
-        let v2 = eval(&mirrored, EvalConfig::all());
+        let v2 = eval(&mirrored, cfg);
         // The boards have one knight each on mirror-image squares (different
         // colours, same relative square). Their PST contributions should be
         // exact negatives of each other (white knight side > 0, black knight
-        // side < 0, mirrored across the rank axis).
+        // side < 0, mirrored across the rank axis). Tempo is symmetric across
+        // these two positions (both `w` to move) so it cancels out in `v1 +
+        // v2`, not `v1 == -v2` — disable it to preserve the strict mirror.
         assert_eq!(v1, -v2);
     }
 
@@ -1028,5 +1180,47 @@ mod tests {
         params.material[4] += 100;
         let bumped = eval_with(&board, &params, EvalConfig::material_only());
         assert_eq!(bumped - base, 100);
+    }
+
+    #[test]
+    fn rook_on_open_file_rewards_open_file_rook() {
+        let cfg = EvalConfig {
+            rook_on_open_file: true,
+            ..EvalConfig::material_only()
+        };
+        // Same material on both sides: white rook + white pawn + kings.
+        // `blocked`: rook on a1, pawn on a2 — own pawn occludes the a-file.
+        // `open`: rook on a1, pawn moved to b2 — a-file is open for the rook.
+        let blocked = Board::parse("4k3/8/8/8/8/8/P7/R3K3 w - - 0 1");
+        let open = Board::parse("4k3/8/8/8/8/8/1P6/R3K3 w - - 0 1");
+        assert!(eval(&open, cfg) > eval(&blocked, cfg));
+    }
+
+    #[test]
+    fn knight_outposts_rewards_outpost_square() {
+        let cfg = EvalConfig {
+            knight_outposts: true,
+            ..EvalConfig::material_only()
+        };
+        // White knight on e5 (bit-rank 4, outpost zone). Black pawn on d7
+        // can advance to d6 and attack e5 → not an outpost. Move the pawn
+        // to d3 (behind the knight, no future threat) → outpost.
+        let attacked = Board::parse("4k3/3p4/8/4N3/8/8/8/4K3 w - - 0 1");
+        let outpost = Board::parse("4k3/8/8/4N3/8/3p4/8/4K3 w - - 0 1");
+        assert!(eval(&outpost, cfg) > eval(&attacked, cfg));
+    }
+
+    #[test]
+    fn tempo_favors_side_to_move() {
+        let cfg = EvalConfig {
+            tempo: true,
+            ..EvalConfig::material_only()
+        };
+        // Identical bare-kings position differing only in side to move. The
+        // mover always gets the tempo bonus — eval is from side-to-move POV.
+        let white = Board::parse("4k3/8/8/8/8/8/8/4K3 w - - 0 1");
+        let black = Board::parse("4k3/8/8/8/8/8/8/4K3 b - - 0 1");
+        assert!(eval(&white, cfg) > 0);
+        assert!(eval(&black, cfg) > 0);
     }
 }

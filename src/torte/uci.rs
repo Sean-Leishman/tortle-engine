@@ -154,6 +154,18 @@ fn emit_options(config: &SearchConfig) {
         config.internal_iterative_deepening
     ));
     emit(&format!(
+        "option name RookOnOpenFile type check default {}",
+        config.rook_on_open_file
+    ));
+    emit(&format!(
+        "option name KnightOutposts type check default {}",
+        config.knight_outposts
+    ));
+    emit(&format!(
+        "option name Tempo type check default {}",
+        config.tempo
+    ));
+    emit(&format!(
         "option name Hash type spin default {} min {} max {}",
         DEFAULT_HASH_MB, MIN_HASH_MB, MAX_HASH_MB
     ));
@@ -258,6 +270,21 @@ pub fn apply_setoption(args: &str, config: &mut SearchConfig, tt: &mut Transposi
         "InternalIterativeDeepening" => {
             if let Some(b) = parse_bool(&value) {
                 config.internal_iterative_deepening = b;
+            }
+        }
+        "RookOnOpenFile" => {
+            if let Some(b) = parse_bool(&value) {
+                config.rook_on_open_file = b;
+            }
+        }
+        "KnightOutposts" => {
+            if let Some(b) = parse_bool(&value) {
+                config.knight_outposts = b;
+            }
+        }
+        "Tempo" => {
+            if let Some(b) = parse_bool(&value) {
+                config.tempo = b;
             }
         }
         "Hash" => {
@@ -883,6 +910,36 @@ mod tests {
         assert!(!config.internal_iterative_deepening);
         setopt("name InternalIterativeDeepening value true", &mut config);
         assert!(config.internal_iterative_deepening);
+    }
+
+    #[test]
+    fn setoption_toggles_rook_on_open_file() {
+        let mut config = SearchConfig::default();
+        assert!(config.rook_on_open_file);
+        setopt("name RookOnOpenFile value false", &mut config);
+        assert!(!config.rook_on_open_file);
+        setopt("name RookOnOpenFile value true", &mut config);
+        assert!(config.rook_on_open_file);
+    }
+
+    #[test]
+    fn setoption_toggles_knight_outposts() {
+        let mut config = SearchConfig::default();
+        assert!(config.knight_outposts);
+        setopt("name KnightOutposts value false", &mut config);
+        assert!(!config.knight_outposts);
+        setopt("name KnightOutposts value true", &mut config);
+        assert!(config.knight_outposts);
+    }
+
+    #[test]
+    fn setoption_toggles_tempo() {
+        let mut config = SearchConfig::default();
+        assert!(config.tempo);
+        setopt("name Tempo value false", &mut config);
+        assert!(!config.tempo);
+        setopt("name Tempo value true", &mut config);
+        assert!(config.tempo);
     }
 
     #[test]

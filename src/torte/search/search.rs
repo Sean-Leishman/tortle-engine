@@ -102,6 +102,9 @@ pub struct SearchConfig {
     pub razoring: bool,
     pub check_extensions: bool,
     pub internal_iterative_deepening: bool,
+    pub rook_on_open_file: bool,
+    pub knight_outposts: bool,
+    pub tempo: bool,
 }
 
 impl Default for SearchConfig {
@@ -128,6 +131,9 @@ impl Default for SearchConfig {
             razoring: false,
             check_extensions: true,
             internal_iterative_deepening: true,
+            rook_on_open_file: true,
+            knight_outposts: true,
+            tempo: true,
         }
     }
 }
@@ -140,6 +146,9 @@ impl SearchConfig {
             pawn_structure: self.pawn_structure,
             bishop_pair: self.bishop_pair,
             king_safety: self.king_safety,
+            rook_on_open_file: self.rook_on_open_file,
+            knight_outposts: self.knight_outposts,
+            tempo: self.tempo,
         }
     }
 }
@@ -1097,12 +1106,19 @@ mod tests {
     #[test]
     fn captures_free_material() {
         let board = pos("4k3/8/8/1q6/8/2N5/8/4K3 w - - 0 1");
-        // PST contributions change the absolute score; disable to keep this
-        // test focused on material math.
+        // PST and the post-50k refinement terms (rook/knight outpost/tempo)
+        // would change the absolute score; disable them to keep this test
+        // focused on pure material math.
         let (mv, score) = find_best_move_with(
             &board,
             2,
-            SearchConfig { piece_square_tables: false, ..SearchConfig::default() },
+            SearchConfig {
+                piece_square_tables: false,
+                rook_on_open_file: false,
+                knight_outposts: false,
+                tempo: false,
+                ..SearchConfig::default()
+            },
         )
         .unwrap();
         assert_eq!(mv.to_uci(), "c3b5");
@@ -1171,6 +1187,9 @@ mod tests {
                 move_ordering: true,
                 quiescence: true,
                 piece_square_tables: false,
+                rook_on_open_file: false,
+                knight_outposts: false,
+                tempo: false,
                 ..SearchConfig::default()
             },
         )
@@ -1182,6 +1201,9 @@ mod tests {
                 move_ordering: true,
                 quiescence: false,
                 piece_square_tables: false,
+                rook_on_open_file: false,
+                knight_outposts: false,
+                tempo: false,
                 ..SearchConfig::default()
             },
         )
@@ -1312,12 +1334,19 @@ mod tests {
     #[test]
     fn quiescence_does_not_break_simple_finds() {
         // Sanity: every test that passed without quiescence still passes with it.
-        // Disable PSTs so the assertion is on raw material (320 = knight value).
+        // Disable PSTs and the rook/knight/tempo refinements so the assertion
+        // is on raw material (320 = knight value).
         let board = pos("4k3/8/8/1q6/8/2N5/8/4K3 w - - 0 1");
         let (mv, score) = find_best_move_with(
             &board,
             2,
-            SearchConfig { piece_square_tables: false, ..SearchConfig::default() },
+            SearchConfig {
+                piece_square_tables: false,
+                rook_on_open_file: false,
+                knight_outposts: false,
+                tempo: false,
+                ..SearchConfig::default()
+            },
         )
         .unwrap();
         assert_eq!(mv.to_uci(), "c3b5");
