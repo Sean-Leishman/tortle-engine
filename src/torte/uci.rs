@@ -150,6 +150,10 @@ fn emit_options(config: &SearchConfig) {
         config.check_extensions
     ));
     emit(&format!(
+        "option name InternalIterativeDeepening type check default {}",
+        config.internal_iterative_deepening
+    ));
+    emit(&format!(
         "option name Hash type spin default {} min {} max {}",
         DEFAULT_HASH_MB, MIN_HASH_MB, MAX_HASH_MB
     ));
@@ -249,6 +253,11 @@ pub fn apply_setoption(args: &str, config: &mut SearchConfig, tt: &mut Transposi
         "CheckExtensions" => {
             if let Some(b) = parse_bool(&value) {
                 config.check_extensions = b;
+            }
+        }
+        "InternalIterativeDeepening" => {
+            if let Some(b) = parse_bool(&value) {
+                config.internal_iterative_deepening = b;
             }
         }
         "Hash" => {
@@ -864,6 +873,16 @@ mod tests {
         assert!(!config.check_extensions);
         setopt("name CheckExtensions value true", &mut config);
         assert!(config.check_extensions);
+    }
+
+    #[test]
+    fn setoption_toggles_internal_iterative_deepening() {
+        let mut config = SearchConfig::default();
+        assert!(config.internal_iterative_deepening);
+        setopt("name InternalIterativeDeepening value false", &mut config);
+        assert!(!config.internal_iterative_deepening);
+        setopt("name InternalIterativeDeepening value true", &mut config);
+        assert!(config.internal_iterative_deepening);
     }
 
     #[test]
