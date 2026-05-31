@@ -79,7 +79,12 @@ impl Board {
          * first two characters and to is the last two characters.
          */
 
-        let piece_move = Move::from_uci(move_str);
+        let piece_move = Move::from_uci(move_str).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("malformed UCI move: {move_str:?}"),
+            )
+        })?;
         self.apply_move(piece_move)
     }
 
@@ -497,7 +502,7 @@ mod tests {
     #[test]
     fn to_fen_records_en_passant_after_double_push() {
         let mut b = Board::parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
-        b.apply_move(Move::from_uci("e2e4")).unwrap();
+        b.apply_move(Move::from_uci("e2e4").unwrap()).unwrap();
         assert_eq!(
             b.to_fen(),
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
