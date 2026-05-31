@@ -132,6 +132,133 @@ impl GauntletResult {
     }
 }
 
+/// Play one fixed-depth game where each side uses its own `SearchConfig`
+/// (so e.g. one side can disable a search feature the other has on). Both
+/// sides share the same `EvalParams` since we are measuring the
+/// search-config delta, not eval differences.
+pub fn play_game_with_configs(
+    start: &Board,
+    white_config: SearchConfig,
+    black_config: SearchConfig,
+    params: &EvalParams,
+    depth: u32,
+    max_plies: usize,
+) -> Outcome {
+    let mut board = *start;
+    let mut white_tt = TranspositionTable::default_size();
+    let mut black_tt = TranspositionTable::default_size();
+    let mut white_killers = new_killers();
+    let mut black_killers = new_killers();
+    let mut white_history = new_history();
+    let mut black_history = new_history();
+    let abort = AbortSignal::never();
+
+    for _ply in 0..max_plies {
+        let legal = generate_legal_moves(&board);
+        if legal.is_empty() {
+            return if in_check(&board) {
+                match board.side_to_move {
+                    Color::White => Outcome::BlackWin,
+                    Color::Black => Outcome::WhiteWin,
+                }
+            } else {
+                Outcome::Draw
+            };
+        }
+        if board.halfmove_clock >= 100 {
+            return Outcome::Draw;
+        }
+
+        let stm = board.side_to_move;
+        let (config, tt, killers, history) = if stm == Color::White {
+            (
+                white_config,
+                &mut white_tt,
+                &mut white_killers,
+                &mut *white_history,
+            )
+        } else {
+            (
+                black_config,
+                &mut black_tt,
+                &mut black_killers,
+                &mut *black_history,
+            )
+        };
+
+        let (mv, _score) =
+            find_best_move_with_tt_p(&board, depth, config, params, tt, killers, history, &abort)
+                .expect("legal moves exist so the search must return a move");
+        board.apply_move(mv).expect("the search returns a legal move");
+    }
+    Outcome::Draw
+}
+
+/// Gauntlet alternating two `SearchConfig`s on a fixed set of openings,
+/// holding `EvalParams` constant. Use this to A/B-test a search-feature
+/// change against a reference configuration. Tally is from the candidate's
+/// POV.
+pub fn run_features_gauntlet(
+    openings: &[Board],
+    candidate: SearchConfig,
+    baseline: SearchConfig,
+    params: &EvalParams,
+    depth: u32,
+    n_games: usize,
+    max_plies: usize,
+    mut on_game: impl FnMut(usize, bool, Outcome, TunedResult, &GauntletResult),
+) -> GauntletResult {
+    let mut result = GauntletResult::default();
+    if openings.is_empty() || n_games == 0 {
+        return result;
+    }
+    let stride = (openings.len() / n_games.max(1)).max(1);
+    for i in 0..n_games {
+        let opening = &openings[(i * stride) % openings.len()];
+        let candidate_white = i % 2 == 0;
+        let (white_cfg, black_cfg) = if candidate_white {
+            (candidate, baseline)
+        } else {
+            (baseline, candidate)
+        };
+        let outcome = play_game_with_configs(
+            opening, white_cfg, black_cfg, params, depth, max_plies,
+        );
+        let candidate_outcome = match (outcome, candidate_white) {
+            (Outcome::WhiteWin, true) | (Outcome::BlackWin, false) => TunedResult::Win,
+            (Outcome::BlackWin, true) | (Outcome::WhiteWin, false) => TunedResult::Loss,
+            (Outcome::Draw, _) => TunedResult::Draw,
+        };
+        match candidate_outcome {
+            TunedResult::Win => result.wins += 1,
+            TunedResult::Draw => result.draws += 1,
+            TunedResult::Loss => result.losses += 1,
+        }
+        result.games += 1;
+        on_game(i, candidate_white, outcome, candidate_outcome, &result);
+    }
+    result
+}
+
+/// A `SearchConfig` representing the engine's behaviour BEFORE the
+/// 2026-05-25/06-01 session: check extensions off, IID off, the new eval
+/// refinements (rook on open file, knight outposts, tempo) off, singular
+/// extensions off, qsearch's in-check evasion fix off. Everything else is
+/// the same as `SearchConfig::default()`. Used as the baseline side for
+/// the session-features gauntlet.
+pub fn pre_session_baseline_config() -> SearchConfig {
+    SearchConfig {
+        check_extensions: false,
+        internal_iterative_deepening: false,
+        rook_on_open_file: false,
+        knight_outposts: false,
+        tempo: false,
+        singular_extensions: false,
+        qsearch_check_evasions: false,
+        ..SearchConfig::default()
+    }
+}
+
 /// Drive `n_games` fixed-depth games between `tuned` and `baseline`. Starting
 /// positions are drawn (strided) from `openings`; the tuned side alternates
 /// colour across games to control for first-move advantage. `on_game` is

@@ -169,3 +169,100 @@ pub fn run_gauntlet_cli(args: &[String]) {
         result.elo_estimate()
     );
 }
+
+/// CLI entry for `torte gauntlet-features [--games N] [--depth D]
+/// [--max-plies P] [--openings <path>]` — plays the current `SearchConfig::
+/// default()` against the pre-session baseline (check extensions, IID,
+/// rook-on-open-file / knight-outposts / tempo, singular extensions, and
+/// qsearch-check-evasions all OFF). Both sides use `EvalParams::default()`,
+/// so the result isolates the cumulative Elo of those six search/eval
+/// toggles added in the 2026-05-25 → 2026-06-01 work.
+pub fn run_features_gauntlet_cli(args: &[String]) {
+    let mut games: usize = 200;
+    let mut depth: u32 = 3;
+    let mut max_plies: usize = 100;
+    let mut openings_path = String::from("data/quiet-labeled.epd");
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--games" => {
+                if let Some(n) = iter.next().and_then(|s| s.parse().ok()) {
+                    games = n;
+                }
+            }
+            "--depth" => {
+                if let Some(d) = iter.next().and_then(|s| s.parse().ok()) {
+                    depth = d;
+                }
+            }
+            "--max-plies" => {
+                if let Some(p) = iter.next().and_then(|s| s.parse().ok()) {
+                    max_plies = p;
+                }
+            }
+            "--openings" => {
+                if let Some(s) = iter.next() {
+                    openings_path = s.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    crate::torte::movegen::magic::init();
+
+    eprintln!("loading openings from {openings_path} ...");
+    let samples = match dataset::load_epd(&openings_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: cannot read {openings_path}: {err}");
+            return;
+        }
+    };
+    let openings: Vec<_> = samples.iter().map(|s| s.board).collect();
+    eprintln!("loaded {} starting positions", openings.len());
+
+    let candidate = SearchConfig::default();
+    let baseline = gauntlet::pre_session_baseline_config();
+    let params = EvalParams::default();
+    eprintln!(
+        "features gauntlet: {games} games, depth {depth}, max {max_plies} plies"
+    );
+    eprintln!(
+        "candidate (default — all session toggles on) vs baseline (pre-session: \
+         check_extensions / internal_iterative_deepening / rook_on_open_file / \
+         knight_outposts / tempo / singular_extensions / qsearch_check_evasions all off)"
+    );
+
+    let result = gauntlet::run_features_gauntlet(
+        &openings, candidate, baseline, &params, depth, games, max_plies,
+        |i, candidate_white, outcome, _, r| {
+            let side = if candidate_white { "W" } else { "B" };
+            let outcome_str = match outcome {
+                gauntlet::Outcome::WhiteWin => "1-0",
+                gauntlet::Outcome::BlackWin => "0-1",
+                gauntlet::Outcome::Draw => "1/2",
+            };
+            eprintln!(
+                "game {:>4} (cand={side})  {outcome_str}    cand {}W/{}D/{}L  score {:.3}",
+                i + 1,
+                r.wins,
+                r.draws,
+                r.losses,
+                r.score()
+            );
+        },
+    );
+
+    eprintln!();
+    eprintln!(
+        "result: {}W / {}D / {}L over {} games",
+        result.wins, result.draws, result.losses, result.games
+    );
+    eprintln!(
+        "score = {:.4}    Elo estimate = {:+.1}",
+        result.score(),
+        result.elo_estimate()
+    );
+}

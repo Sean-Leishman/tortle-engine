@@ -14,6 +14,10 @@ fn main() {
         tune::run_gauntlet_cli(&args[2..]);
         return;
     }
+    if args.get(1).map(String::as_str) == Some("gauntlet-features") {
+        tune::run_features_gauntlet_cli(&args[2..]);
+        return;
+    }
 
     let mut torte = Torte::new();
     torte.run();
