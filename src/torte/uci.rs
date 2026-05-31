@@ -146,6 +146,10 @@ fn emit_options(config: &SearchConfig) {
         config.razoring
     ));
     emit(&format!(
+        "option name CheckExtensions type check default {}",
+        config.check_extensions
+    ));
+    emit(&format!(
         "option name Hash type spin default {} min {} max {}",
         DEFAULT_HASH_MB, MIN_HASH_MB, MAX_HASH_MB
     ));
@@ -240,6 +244,11 @@ pub fn apply_setoption(args: &str, config: &mut SearchConfig, tt: &mut Transposi
         "Razoring" => {
             if let Some(b) = parse_bool(&value) {
                 config.razoring = b;
+            }
+        }
+        "CheckExtensions" => {
+            if let Some(b) = parse_bool(&value) {
+                config.check_extensions = b;
             }
         }
         "Hash" => {
@@ -845,6 +854,16 @@ mod tests {
         assert!(!config.aspiration_windows);
         setopt("name AspirationWindows value true", &mut config);
         assert!(config.aspiration_windows);
+    }
+
+    #[test]
+    fn setoption_toggles_check_extensions() {
+        let mut config = SearchConfig::default();
+        assert!(config.check_extensions);
+        setopt("name CheckExtensions value false", &mut config);
+        assert!(!config.check_extensions);
+        setopt("name CheckExtensions value true", &mut config);
+        assert!(config.check_extensions);
     }
 
     #[test]

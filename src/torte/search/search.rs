@@ -100,6 +100,7 @@ pub struct SearchConfig {
     pub futility_pruning: bool,
     pub late_move_pruning: bool,
     pub razoring: bool,
+    pub check_extensions: bool,
 }
 
 impl Default for SearchConfig {
@@ -124,6 +125,7 @@ impl Default for SearchConfig {
             // Razoring is off by default — see RAZOR_MAX_DEPTH note. Toggle
             // on via `setoption name Razoring value true` for experiments.
             razoring: false,
+            check_extensions: true,
         }
     }
 }
@@ -564,6 +566,19 @@ fn negamax(
     {
         return 0;
     }
+
+    // Check extension: if the side to move is in check, extend the search
+    // depth by 1 ply here. Computed up-front (before the TT probe and the
+    // depth==0 drop into qsearch) so the extended depth is used consistently
+    // for both — including the depth==0 → depth==1 case, which is the one
+    // that turns "stand-pat in check" into a real evasion search.
+    let node_in_check = in_check(board);
+    let depth = if config.check_extensions && node_in_check {
+        depth + 1
+    } else {
+        depth
+    };
+
     let mut alpha = alpha;
     let original_alpha = alpha;
     let key = board.zobrist;
@@ -592,7 +607,8 @@ fn negamax(
         };
     }
 
-    let node_in_check = in_check(board);
+    // `node_in_check` was computed up-front (before the TT probe) so the
+    // check-extension and the TT-depth comparison see the same `depth`.
 
     // Static eval is needed by razoring and by futility eligibility below;
     // compute it once, lazily, the first time something asks for it.
@@ -1167,8 +1183,11 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result.1, MATE_SCORE - 1);
-        // Mate-in-1 should be found at depth 2 and stop the loop.
-        assert_eq!(last_depth, 2);
+        // With check extensions on (default), depth-1 sees through the
+        // depth-0 boundary and finds the mate immediately; ID short-circuits
+        // after the very first iteration. Without check extensions this
+        // required depth 2.
+        assert_eq!(last_depth, 1);
     }
 
     #[test]
@@ -1656,6 +1675,40 @@ mod tests {
         assert!(
             idx(killer) < idx(hist_quiet),
             "killer must sort before a history-maxed quiet"
+        );
+    }
+
+    #[test]
+    fn check_extensions_detects_mate_in_one_at_depth_one() {
+        // Without the extension, depth-1 search + qsearch can't see a mate
+        // at the depth-0 boundary: qsearch stand-pats on the mated position,
+        // hiding the mate. The extension turns depth=0 into depth=1 when in
+        // check, so the legal-move generator surfaces the absence of
+        // evasions and returns the mate score.
+        //
+        // Position: black king a8, white king c6, white queen b5. Qb7# —
+        // queen attacks the king, is protected by Kc6, and covers every
+        // escape square.
+        let board = pos("k7/8/2K5/1Q6/8/8/8/8 w - - 0 1");
+        let (_, score_with) = find_best_move_with(
+            &board,
+            1,
+            SearchConfig { check_extensions: true, ..SearchConfig::default() },
+        )
+        .unwrap();
+        let (_, score_without) = find_best_move_with(
+            &board,
+            1,
+            SearchConfig { check_extensions: false, ..SearchConfig::default() },
+        )
+        .unwrap();
+        assert!(
+            score_with >= MATE_SCORE - 1000,
+            "with check extensions: expected a mate-bounded score, got {score_with}"
+        );
+        assert!(
+            score_without < MATE_SCORE - 1000,
+            "without check extensions: unexpected mate-bounded score: {score_without}"
         );
     }
 }
