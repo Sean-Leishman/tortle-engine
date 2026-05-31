@@ -106,6 +106,7 @@ pub struct SearchConfig {
     pub knight_outposts: bool,
     pub tempo: bool,
     pub singular_extensions: bool,
+    pub qsearch_check_evasions: bool,
 }
 
 impl Default for SearchConfig {
@@ -136,6 +137,7 @@ impl Default for SearchConfig {
             knight_outposts: true,
             tempo: true,
             singular_extensions: true,
+            qsearch_check_evasions: true,
         }
     }
 }
@@ -1016,17 +1018,35 @@ fn qsearch(
     {
         return 0;
     }
-    let stand_pat = eval_with(board, params, config.eval_config());
-    if stand_pat >= beta {
-        return beta;
-    }
+
+    // When in check, the side to move can't "stand pat" — they must move —
+    // and every legal move is an evasion, not just captures. So skip the
+    // stand-pat short-circuit and don't filter to captures-only. Without
+    // this, qsearch reports a (wrong) static eval for a position that's
+    // actually mate or forces a specific evasion sequence.
+    let qs_in_check = config.qsearch_check_evasions && in_check(board);
+
     let mut alpha = alpha;
-    if stand_pat > alpha {
-        alpha = stand_pat;
+    if !qs_in_check {
+        let stand_pat = eval_with(board, params, config.eval_config());
+        if stand_pat >= beta {
+            return beta;
+        }
+        if stand_pat > alpha {
+            alpha = stand_pat;
+        }
     }
 
     let mut moves = generate_legal_moves(board);
-    moves.retain(|m| mvv_lva_score(board, *m) > 0);
+    if qs_in_check {
+        // No legal moves under check = mate.
+        if moves.is_empty() {
+            return -MATE_SCORE + ply as i32;
+        }
+    } else {
+        // Standard qsearch: follow captures only.
+        moves.retain(|m| mvv_lva_score(board, *m) > 0);
+    }
     if config.move_ordering {
         order_moves(board, &mut moves, None, [None, None], history);
     }
@@ -1827,6 +1847,49 @@ mod tests {
     }
 
     #[test]
+    fn qsearch_check_evasions_detects_mate_via_qsearch() {
+        // Position: black king a8, white king c6, white queen b5 — White
+        // plays Qb7# (the mate-in-1 position from the check-extension test).
+        // Disable check_extensions so the depth=0 child after Qb7 reaches
+        // qsearch in check rather than being extended into negamax.
+        //
+        // With qsearch_check_evasions on, qsearch's empty-evasions branch
+        // returns the terminal mate score; without it, qsearch stand-pats
+        // with material and reports a non-mate cp value.
+        let board = pos("k7/8/2K5/1Q6/8/8/8/8 w - - 0 1");
+        let with_evasions = find_best_move_with(
+            &board,
+            1,
+            SearchConfig {
+                check_extensions: false,
+                qsearch_check_evasions: true,
+                ..SearchConfig::default()
+            },
+        )
+        .unwrap();
+        let without_evasions = find_best_move_with(
+            &board,
+            1,
+            SearchConfig {
+                check_extensions: false,
+                qsearch_check_evasions: false,
+                ..SearchConfig::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            with_evasions.1 >= MATE_SCORE - 1000,
+            "expected a mate-bounded score with q-evasions, got {}",
+            with_evasions.1
+        );
+        assert!(
+            without_evasions.1 < MATE_SCORE - 1000,
+            "unexpected mate-bounded score without q-evasions: {}",
+            without_evasions.1
+        );
+    }
+
+    #[test]
     fn singular_extensions_search_runs_at_moderate_depth() {
         // SE's depth gate fires at `depth >= SE_MIN_DEPTH (6)` and requires
         // an existing TT entry; with iterative deepening + TT enabled the
@@ -1871,11 +1934,13 @@ mod tests {
 
     #[test]
     fn check_extensions_detects_mate_in_one_at_depth_one() {
-        // Without the extension, depth-1 search + qsearch can't see a mate
-        // at the depth-0 boundary: qsearch stand-pats on the mated position,
-        // hiding the mate. The extension turns depth=0 into depth=1 when in
-        // check, so the legal-move generator surfaces the absence of
-        // evasions and returns the mate score.
+        // Without the extension, depth-1 search + classic qsearch can't see
+        // a mate at the depth-0 boundary: qsearch stand-pats on the mated
+        // position, hiding the mate. The extension turns depth=0 into
+        // depth=1 when in check, so legal_moves surfaces the absence of
+        // evasions and returns the mate score. The qsearch_check_evasions
+        // toggle (default on) is a *second* fix for the same blind spot, so
+        // it must be disabled here to isolate the check-extension effect.
         //
         // Position: black king a8, white king c6, white queen b5. Qb7# —
         // queen attacks the king, is protected by Kc6, and covers every
@@ -1884,13 +1949,21 @@ mod tests {
         let (_, score_with) = find_best_move_with(
             &board,
             1,
-            SearchConfig { check_extensions: true, ..SearchConfig::default() },
+            SearchConfig {
+                check_extensions: true,
+                qsearch_check_evasions: false,
+                ..SearchConfig::default()
+            },
         )
         .unwrap();
         let (_, score_without) = find_best_move_with(
             &board,
             1,
-            SearchConfig { check_extensions: false, ..SearchConfig::default() },
+            SearchConfig {
+                check_extensions: false,
+                qsearch_check_evasions: false,
+                ..SearchConfig::default()
+            },
         )
         .unwrap();
         assert!(

@@ -170,6 +170,10 @@ fn emit_options(config: &SearchConfig) {
         config.singular_extensions
     ));
     emit(&format!(
+        "option name QsearchCheckEvasions type check default {}",
+        config.qsearch_check_evasions
+    ));
+    emit(&format!(
         "option name Hash type spin default {} min {} max {}",
         DEFAULT_HASH_MB, MIN_HASH_MB, MAX_HASH_MB
     ));
@@ -294,6 +298,11 @@ pub fn apply_setoption(args: &str, config: &mut SearchConfig, tt: &mut Transposi
         "SingularExtensions" => {
             if let Some(b) = parse_bool(&value) {
                 config.singular_extensions = b;
+            }
+        }
+        "QsearchCheckEvasions" => {
+            if let Some(b) = parse_bool(&value) {
+                config.qsearch_check_evasions = b;
             }
         }
         "Hash" => {
@@ -949,6 +958,16 @@ mod tests {
         assert!(!config.tempo);
         setopt("name Tempo value true", &mut config);
         assert!(config.tempo);
+    }
+
+    #[test]
+    fn setoption_toggles_qsearch_check_evasions() {
+        let mut config = SearchConfig::default();
+        assert!(config.qsearch_check_evasions);
+        setopt("name QsearchCheckEvasions value false", &mut config);
+        assert!(!config.qsearch_check_evasions);
+        setopt("name QsearchCheckEvasions value true", &mut config);
+        assert!(config.qsearch_check_evasions);
     }
 
     #[test]
