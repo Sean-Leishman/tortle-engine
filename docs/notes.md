@@ -316,3 +316,52 @@ So the direction question that has been open since 09-15 now has an answer, and
 it is not the one I expected: there is no large lever available on this hardware.
 What is left is a queue of cheap, well-powered measurements, which is what this
 project has got good at.
+
+### 2026-11-22 — two yardsticks, never once compared to each other
+
+The Stockfish re-calibration was meant to be housekeeping and turned into the
+most useful measurement of the week, for a reason that is not about chess.
+
+`UCI_Elo=2500` did not need re-calibrating. I had predicted on 11-19 that torte
+would have outgrown it and the partner would have to move up the dial; it went
+49.38% → 53.75%. The prediction was wrong and the instrument was fine.
+
+The interesting part is what re-running it as a *fixed reference* appeared to
+show. Against Sungorus the ladder has moved +192 ± 59 since 09-30; against
+SF2500 it had moved +30 ± 93. I wrote that up as a failed cross-check with a
+p-value attached, which was my error: **the two swings do not share a starting
+point.** The 10-05 SF calibration is `313ff6d`, which comes after lazy legality
+(`cea6768`, +58 ± 36) and the abort-interval fix (`b05ab24`); the 09-30 Sungorus
+ladder is `c8cbf9a`, which comes before both. Match the intervals and the gap is
++103 ± 116, which includes zero. No conflict, and a `git log` would have told me
+before I reached for the arithmetic.
+
+The transferable version: **a longitudinal measurement is defined by the build
+at each end, not by the opponent.** "The last time we measured against X" feels
+like an endpoint and is not one. Check the two endpoints are the same binary
+before computing a swing — and if the project keeps a dated commit log, the
+check is free.
+
+The second lesson is about the instruments themselves, and it is the one I would
+not have found without the mistake. Both yardsticks had only ever been measured
+*against torte*. Sungorus's rating comes from CCRL; SF2500's "real strength" was
+derived on 10-05 from torte's then-current Sungorus-anchored estimate — which
+makes it circular, a yardstick calibrated against the thing it measures. So two
+instruments could drift apart indefinitely and neither would look wrong, because
+nothing ever connected them.
+
+Fixing it cost 200 games and twenty minutes: play **SF2500 against Sungorus
+directly**, torte not involved. They are the same strength (−12.2 ± 46.6, 48.25%).
+That closes the triangle — torte's two readings imply Sungorus − SF2500 = +3.5
+± 71.8, measured it is +12.2 ± 46.6 — and it gives the dial its one anchored
+point, ~500 Elo below its label, measured instead of inferred.
+
+It also quietly strengthens the headline figure. ~2030 now rests on two opponents
+*shown* to be equal and agreeing on torte to within 3.5 Elo, rather than on one
+soft anchor. The softness is not cured: Sungorus's ~2000 CCRL is still the only
+link to an external scale, and the direct match spreads that softness to SF2500
+rather than removing it.
+
+General rule worth keeping: **measure the instruments against each other, not
+only against the subject.** Any lab with two thermometers checks them against
+each other; this project ran two for seven weeks and never did.

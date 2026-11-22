@@ -89,8 +89,9 @@ current CCRL list:
 |----------|-------------|
 | Sungorus 1.4 | ~2000 | the anchor — the only figure to quote as a rating |
 | Vice 1.1 | — | unbuildable on modern glibc, see above |
-| SF18 `UCI_Elo=2500` | **not a rating** | calibrated 2026-10-05: −4 ± 67 vs torte over 80 games, i.e. **~50%**. Use this for A/B work |
-| SF18 `UCI_Elo=1800/2100/2300` | **not a rating** | torte scores 81.9% / 75.6% / 66.9%. The dial plays 400-660 pts below its label and is non-linear |
+| SF18 `UCI_Elo=2500` | **~2000**, measured | the one anchored point on the dial: a **direct 200-game match vs Sungorus 1.4** reads −12.2 ± 46.6 (48.25%), i.e. the two are the same strength (2026-11-22). Still near 50% vs torte (53.75%, re-calibrated 2026-11-22, up from 49.38% on 10-05) — **use this for A/B work** |
+| SF18 `UCI_Elo=2700/2900` | **not a rating** | torte scores 35.0% / 10.0% (2026-11-22). Too lopsided for A/B; a nearer-even partner than 2500 means 2550/2600 |
+| SF18 `UCI_Elo=1800/2100/2300` | **not a rating** | torte scored 81.9% / 75.6% / 66.9% on 2026-10-05, when it was ~190 Elo weaker. The dial plays ~500 pts below its label and is **non-linear and steepening**: 1800→2300 bought ~140 real Elo for 500 nominal, 2500→2700 buys 134 for 200, 2700→2900 buys 274 for 200 |
 | SF18 @ UCI_Elo 1500 / 1800 / 2100 | self-reported; poorly calibrated at the low end — use as a *relative* bracket, not an anchor |
 
 ## Caveats
