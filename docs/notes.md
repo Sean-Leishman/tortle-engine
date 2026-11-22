@@ -272,3 +272,47 @@ Side effect worth acting on: the Stockfish UCI_Elo=2500 sparring partner was
 calibrated to 49.4% when torte was ~190 points weaker. It is no longer a near-even
 opponent, which defeats the only reason it was chosen. That calibration needs
 redoing before anyone leans on it.
+
+### 2026-11-22 — NNUE priced in an afternoon, and the blocker was not the one I named
+
+The machine was held by another project, so no games could run. The useful thing
+left was the item I had put first on the roadmap three days ago: price NNUE before
+building its prerequisite. Falsifier before build, which is the standing rule here
+and which I had just written into the roadmap as item 1's gate.
+
+I had the gate wrong. I wrote that NNUE was probably blocked on *data*, reasoning
+from 2026-10-14 (training on torte's own games cost −45 ± 25 Elo) that a stronger
+labeller was the missing piece. Two corrections, both found in about fifteen
+minutes:
+
+First, data is a solved problem and free. Stockfish's own project catalogues public
+binpack datasets, one of 16B positions, on Google Drive and Hugging Face with no
+stated licence restriction. The 10-14 result argued against *self*-labelling only;
+it never argued against someone else's labels, and I had quietly generalised it.
+Second — and I should have spotted this before reaching for the web at all — a
+stronger labeller has been sitting in `bench/engines/stockfish-bin` the whole time.
+
+Then the actual blocker, which no amount of reasoning from the project's own
+history would have produced: `bullet`, the standard trainer, is GPU-only — cuda,
+rocm or metal. This machine has Intel integrated graphics. The item is blocked on
+hardware.
+
+That is worth more than the fifteen minutes it cost, because it also retires
+make/unmake for good. Make/unmake was withdrawn in October as a standalone
+speedup (under 1% of runtime) and kept alive *only* as the NNUE prerequisite.
+The thing it is a prerequisite for cannot be trained here, so building it now
+would be building a prerequisite for nothing.
+
+The tempting local consolation is a toy net — and `tune.rs` is genuinely most of
+the way there, being a dependency-free full-batch Adam trainer already. I talked
+myself out of it on the numbers: the anecdotal-but-consistent reports put a plain
+768-input net at ~100M positions and record 15M as a failure point, and we have
+725k. A toy net on that data would most likely measure worse than the Texel-tuned
+eval it replaced, after weeks of work. That is the `LateMovePruning` shape — a
+plausible mechanism, an arbitrary parameter, and no accuracy signal until very
+late.
+
+So the direction question that has been open since 09-15 now has an answer, and
+it is not the one I expected: there is no large lever available on this hardware.
+What is left is a queue of cheap, well-powered measurements, which is what this
+project has got good at.

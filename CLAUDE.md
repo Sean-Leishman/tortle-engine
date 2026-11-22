@@ -215,17 +215,45 @@ roadmap, because it is the section someone reads to decide what to do next.
 What follows is what is actually open, with each item's gate or falsifier, since
 the expensive mistakes in this project have all come from building before pricing.
 
-1. **Eval, and the only lever of a different magnitude: NNUE.** Every diagnosis
-   since 2026-09-15 says the gap is eval, and the hand-crafted route has
-   converted **once in five attempts** (`Threats` +24). NNUE is the change with a
-   different order of magnitude, and `Board` growing an accumulator is what finally
-   justifies **make/unmake** — which is otherwise dead (2026-10-17: the copy is
-   ~8 inlined vector moves, under 1% of runtime).
-   **Falsifier first, and it is cheap: NNUE needs millions of positions labelled by
-   something stronger than torte, and 2026-10-14 established that torte's own games
-   are actively misleading (−45 ± 25 Elo).** So before any code, answer: is a usable
-   labeller or public training set actually available here? If not, NNUE is blocked
-   on data, not on make/unmake, and the whole item is premature. Price that first.
+1. **NNUE — PRICED 2026-11-22, and it is blocked on hardware, not on what we assumed.**
+   Every diagnosis since 2026-09-15 says the gap is eval, and the hand-crafted
+   route has converted **once in five attempts** (`Threats` +24), so NNUE was the
+   one lever of a different order of magnitude. The falsifier was run before any
+   code, and it killed the item for a reason nobody had named.
+   **What was assumed to block it: training data.** That assumption was wrong, and
+   so was this roadmap's own first draft three days ago. **Verified** by fetching
+   `github.com/official-stockfish/nnue-pytorch/wiki/Training-datasets` (page last
+   edited 2026-10-10): Stockfish's own project catalogues public datasets in its
+   `binpack` format, including one of **16B positions**, hosted on Google Drive and
+   Hugging Face, with **no license or usage restriction stated**. Data is abundant
+   and free. The 2026-10-14 result (torte's own games cost −45 ± 25 Elo) argued
+   only against *self*-labelling and says nothing against these.
+   **What actually blocks it: no usable GPU.** `bullet`
+   (`github.com/jw1912/bullet`, MIT) is the de-facto standard trainer, and its
+   README states training is supported on **NVIDIA `cuda`, AMD `rocm` and Apple
+   Silicon `metal`** — no CPU path is stated. This machine has **Intel CometLake-U
+   UHD integrated graphics** and no `nvidia-smi` or `rocm-smi` (checked
+   2026-11-22). That is none of the three. 385 GB of disk is free, so storage is
+   not the issue.
+   **Consequence: make/unmake stays withdrawn.** It was only ever justified as the
+   NNUE prerequisite (2026-10-17), and the thing it is a prerequisite *for* cannot
+   be trained here. Building it now would be building a prerequisite for nothing.
+   **What would unblock this, in increasing order of cost:** (a) rent a GPU for the
+   training run only — the net is a file, so the engine never needs the GPU, and
+   this is the cheapest real path; (b) check whether `bullet` has an undocumented
+   CPU backend, or use another trainer that has one — not established either way,
+   the README simply does not mention CPU; (c) train a *toy* net locally, for which
+   `tune.rs` is already most of the infrastructure (full-batch Adam over 725k
+   positions, no dependencies) and would need a hidden layer plus backprop through
+   it, perhaps 150 lines. **(c) is a trap at this strength**, and the ballpark
+   figures say why: forum and project reports (explicitly anecdotal, not controlled
+   studies) put a toy 768→32→1 net at ~1M positions, a plain 768-input net at
+   **~100M**, and record **15M as a documented failure point**. A toy net trained
+   on the 725k positions we have would very likely measure *worse* than the
+   Texel-tuned HCE it replaced, and cost weeks to find that out.
+   **Status: parked, not closed, pending a decision on (a).** This is a learning
+   project, so renting hardware is a judgement call rather than an obvious yes.
+
 2. **Re-calibrate the Stockfish sparring partner** *(in flight 2026-11-22)*. The
    `UCI_Elo=2500` setting was calibrated to 49.4% when torte was ~190 Elo weaker,
    so the project's only sensitive instrument currently points at a lopsided match.
