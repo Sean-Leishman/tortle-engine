@@ -10,7 +10,7 @@
 #   ./run-ladder.sh                  # full ladder, defaults below
 #   ROUNDS=20 ./run-ladder.sh        # quick smoke run (40 games/opponent)
 #   TC=20+0.2 ./run-ladder.sh        # gentler time control
-#   OPP=sungorus ./run-ladder.sh     # single opponent (sungorus|vice|sf1500|sf1800|sf2100)
+#   OPP=sungorus ./run-ladder.sh     # single opponent (sungorus|vice|sf1500|sf1800|sf2100|sf2300|sf2500|sf2700|sf2900|sf3100)
 #
 # Env knobs:
 #   ROUNDS       rounds per opponent; each round = 2 games, colours reversed (default 100)
@@ -42,10 +42,21 @@ declare -A OPPONENTS=(
   [sf1500]="SF18-1500|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=1500"
   [sf1800]="SF18-1800|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=1800"
   [sf2100]="SF18-2100|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=2100"
+  # Added 2026-11-22. The 2026-10-05 calibration measured 2300 and 2500 but
+  # never added them here, so the four-point curve it produced was not
+  # reproducible from the repo. These are the rungs that matter now that torte
+  # is ~190 Elo stronger: the low ones are no longer informative (a match far
+  # from 50% carries little information per game, which is the whole reason a
+  # near-even partner was wanted). SF's dial accepts 1320-3190.
+  [sf2300]="SF18-2300|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=2300"
+  [sf2500]="SF18-2500|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=2500"
+  [sf2700]="SF18-2700|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=2700"
+  [sf2900]="SF18-2900|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=2900"
+  [sf3100]="SF18-3100|cmd=engines/stockfish-bin option.UCI_LimitStrength=true option.UCI_Elo=3100"
 )
 
 ENGINE_ARGS=()
-for key in sungorus vice sf1500 sf1800 sf2100; do
+for key in sungorus vice sf1500 sf1800 sf2100 sf2300 sf2500 sf2700 sf2900 sf3100; do
   [[ "$OPP" == "all" || "$OPP" == "$key" ]] || continue
   IFS='|' read -r name args <<< "${OPPONENTS[$key]}"
   ENGINE_ARGS+=( -engine name="$name" $args )
