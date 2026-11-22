@@ -204,28 +204,69 @@ A running journal of substantial changes, newest at the top. Each entry should r
 - **2026-05-11 — board: bitboard layout flip to a1 = bit 0** — `parse` was storing FEN ranks upside-down. Now: a1=0, h8=63, white pawn push = `bb << 8`. Display printer was already iterating in reverse so it stayed correct. Cleared the way for movegen.
 - **2026-05-11 — board: `move_piece` bug fix** — used the passed `Piece` argument (previously ignored), synced `player_bbs` (previously drifted), and cleared captured opponent piece on `to`.
 
-## Roadmap (planned, in priority order)
+## Roadmap (open work, in priority order)
 
-These are the next likely toggles, drawn from the strong-engine playbook:
+**Rewritten 2026-11-22.** The previous list named seven "next likely toggles" —
+killer moves, endgame PST + tapered eval, null-move pruning, the `Hash` spin,
+incremental Zobrist, mid-search abort and aspiration windows. **All seven have
+shipped**, several months ago; NMP was being *tuned* this week while the roadmap
+still proposed building it. A roadmap that lists finished work is worse than no
+roadmap, because it is the section someone reads to decide what to do next.
+What follows is what is actually open, with each item's gate or falsifier, since
+the expensive mistakes in this project have all come from building before pricing.
 
-1. **Killer moves / history heuristic** — at each ply, remember moves that caused beta cutoffs and try them early. Compounds with MVV-LVA. ~30 LOC.
-2. **Endgame king PST + tapered eval** — phase-detect on material and lerp between MG and EG king tables. Without this the king never centralizes in endgames.
-3. **Null-move pruning** — skip a turn, search shallower; if score still ≥ beta, prune. Substantial speedup, but zugzwang/endgame guards needed.
-4. **UCI `Hash` spin option** — let GUIs configure TT size (default 16 MB is fine, but tournaments often request 128/256 MB).
-5. ~~**Incremental Zobrist hashing in `apply_move`**~~ — landed 2026-05-11. The predicted ~20% never appeared: measured as a wash against a from-scratch recompute (2026-10-04). The hashing cost is dominated by `generate_legal_moves` copying a board per move; pin-aware legal move generation is the change that would actually pay.
-6. **Mid-search abort** — let `stop` and time deadline interrupt within an iteration (atomic flag checked at every node).
-7. **Aspiration windows** — narrow alpha/beta windows around the previous ID iteration's score; fall back on fail-high/low. Combines well with TT.
+1. **Eval, and the only lever of a different magnitude: NNUE.** Every diagnosis
+   since 2026-09-15 says the gap is eval, and the hand-crafted route has
+   converted **once in five attempts** (`Threats` +24). NNUE is the change with a
+   different order of magnitude, and `Board` growing an accumulator is what finally
+   justifies **make/unmake** — which is otherwise dead (2026-10-17: the copy is
+   ~8 inlined vector moves, under 1% of runtime).
+   **Falsifier first, and it is cheap: NNUE needs millions of positions labelled by
+   something stronger than torte, and 2026-10-14 established that torte's own games
+   are actively misleading (−45 ± 25 Elo).** So before any code, answer: is a usable
+   labeller or public training set actually available here? If not, NNUE is blocked
+   on data, not on make/unmake, and the whole item is premature. Price that first.
+2. **Re-calibrate the Stockfish sparring partner** *(in flight 2026-11-22)*. The
+   `UCI_Elo=2500` setting was calibrated to 49.4% when torte was ~190 Elo weaker,
+   so the project's only sensitive instrument currently points at a lopsided match.
+   Rungs sf2300-sf3100 are now in `run-ladder.sh`. sf2500 doubles as a **fixed
+   reference**: torte read −4 ± 67 against it on 10-05, so re-measuring it checks
+   the Sungorus ladder's +192 ± 59 against an unrelated opponent.
+3. **Add a verification search to NMP — the taxonomy's causal falsifier.** The
+   trigger taxonomy predicts that re-searching at full depth on a null-move
+   fail-high would **collapse `R`'s sensitivity**, which measured **+27.4 ± 20.2**.
+   That changes the *consequence* while holding the trigger fixed, which is the one
+   experiment that separates causation from the class/sensitivity correlation. ~15
+   lines, and it tests a claim this project has filed as knowledge. Note the
+   likely cost: verification re-searches make NMP slower, so a null on R could come
+   with a strength loss — measure both.
+4. **Re-test LMP on the improved ordering.** The 2026-10-04 dead-end entry closed
+   the file with a *named precondition* — "count-based pruning is only sound when
+   the ordering is good enough that late quiet moves really are bad" — and ordering
+   has since improved by **+17 Elo** (`SeeOrdering`). One same-binary toggle run.
+   Prior is still that it loses; it is on the list because the dead-end entry
+   nominated it, not because it looks promising.
+5. **Adaptive NMP `R` (`3 + depth/6`).** The flat knob is closed — R=3 ships, R=2
+   is −27 and R=4 is a null — but the *adaptive* form is what strong engines
+   actually use and has never been tried. Needs code rather than a spin.
+6. **Lazy SMP.** ~1.5-1.8× on 4 cores, which the usual rule of thumb puts near
+   +50-70 Elo. The real work is a concurrent TT, not the search. Large, and it
+   competes with item 1 for the same effort budget.
+7. **UCI `stop` wiring and PV line extraction.** `stop` is a no-op because the
+   search runs synchronously on the reader thread; `info` lines carry a single move
+   rather than a PV. Neither buys strength — both are protocol completeness, and
+   the PV would help diagnosis.
+8. **Eval terms not present: king tropism, space.** Listed for completeness, with a
+   low prior: four of five hand-crafted eval attempts measured null or negative,
+   and held-out loss has mispredicted games three times, so each costs ~800 games
+   to settle and most will be nulls.
 
-**Option B (pin-aware legal move generation) is deprioritised, gate resolved
-2026-10-05:** lazy legality measured **24.5% faster** (16/16 paired rounds,
-identical node totals) and **+58 ± 36 Elo** in games (254 games, 2026-10-06),
-so it banked the bulk of the win. B's remaining upside
-is one attack test per searched move against a large bug surface. The next real
-lever was thought to be **make/unmake** instead of copying a `Board` per
-searched move. **That is withdrawn, 2026-10-17:** the copy is ~8 inlined vector
-moves (`objdump`), 1.57 per node, well under 1% of runtime, and make/unmake
-trades it for a comparable undo plus a bug surface. It becomes worthwhile only
-if `Board` grows a lot — i.e. as a *prerequisite for NNUE*. See
-`docs/future-work.md`.
-
-Then: Lazy SMP multithreading (needs a concurrent TT — the real work; ~1.5–1.8× on 4 cores), late move pruning (LMP), MultiPV.
+**What is no longer open, and why, so it is not re-proposed:** pin-aware legal
+move generation (deprioritised 2026-10-05 — lazy legality banked 24.5% and
++58 ± 36; the remainder is one attack test per searched move against a large bug
+surface); make/unmake as a standalone speedup (withdrawn 2026-10-17 — priced at
+under 1% of runtime, revisit only as the NNUE prerequisite in item 1); LMP
+threshold tuning (closed 2026-10-04 after three negatives — the fault was never
+the numbers); the flat NMP reduction (closed 2026-11-19 at R=3); and training on
+torte's own games (killed 2026-10-14 at −45 ± 25, though `torte resolve` stays for
+whenever a stronger labeller exists). See `docs/future-work.md`.
